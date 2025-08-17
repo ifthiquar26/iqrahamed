@@ -1,0 +1,3537 @@
+<?php
+/*
+Plugin Name: IQRTECH Realtor Pro - Ultimate
+Description: Complete real estate solution with IQ Greps
+Version: 3.2
+Author: IFTHIQUAR AHAMED & IQRTECH
+*/
+
+if (!defined('ABSPATH'))
+    exit;
+
+
+register_activation_hook(__FILE__, function () {
+    add_role('agent_user', 'Agent', ['read' => true]);
+    add_role('seller_user', 'Seller', ['read' => true]);
+    add_role('buyer_user', 'Buyer', ['read' => true]);
+});
+
+
+add_action('init', function () {
+    register_post_type('es_property', [
+        'label' => 'Properties',
+        'public' => true,
+        'supports' => ['title', 'editor', 'author', 'thumbnail'],
+        'has_archive' => true,
+        'rewrite' => ['slug' => 'properties'],
+        'show_in_rest' => true,
+        'menu_icon' => 'dashicons-admin-home'
+    ]);
+
+    register_taxonomy('es_category', 'es_property', [
+        'label' => 'Property Categories',
+        'hierarchical' => true,
+        'rewrite' => ['slug' => 'property-category'],
+        'show_in_rest' => true
+    ]);
+});
+
+
+function iqrtech_send_html_mail($to, $subject, $html, $headers = [])
+{
+    $headers[] = 'Content-Type: text/html; charset=UTF-8';
+    $html = '<div style="font-family:sans-serif;background:#f7fafc;padding:24px;border-radius:12px;">' . $html . '</div>';
+    wp_mail($to, $subject, $html, $headers);
+}
+
+
+add_shortcode('realtor_login_form', function ($atts) {
+    if (is_user_logged_in()) {
+        return '<p style="text-align:center; color: green;">You are already logged in.</p>';
+    }
+
+    $atts = shortcode_atts(['redirect_to' => ''], $atts, 'realtor_login_form');
+    $redirect = '';
+    if (!empty($_POST['redirect_to'])) {
+        $redirect = esc_url_raw(wp_unslash($_POST['redirect_to']));
+    } elseif (!empty($_GET['redirect_to'])) {
+        $redirect = esc_url_raw(wp_unslash($_GET['redirect_to']));
+    } elseif (!empty($atts['redirect_to'])) {
+        $redirect = esc_url_raw($atts['redirect_to']);
+    }
+
+    $error = '';
+    if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['realtor_login_nonce']) && wp_verify_nonce($_POST['realtor_login_nonce'], 'realtor_login_action')) {
+        $username = sanitize_text_field($_POST['username'] ?? '');
+        $password = $_POST['password'] ?? '';
+        $remember = !empty($_POST['rememberme']);
+        $user = wp_signon([
+            'user_login' => $username,
+            'user_password' => $password,
+            'remember' => $remember,
+        ], false);
+
+        if (is_wp_error($user)) {
+            $error = '<p style="color:red; text-align:center;">' . esc_html($user->get_error_message()) . '</p>';
+        } else {
+            $redirect_url = $redirect ?: home_url('/');
+            wp_safe_redirect($redirect_url);
+            exit;
+        }
+    }
+
+    ob_start(); ?>
+    <form class="iqrtech-login-form" method="post" novalidate>
+        <h2>Login</h2>
+        <?php echo $error; ?>
+        <label>Username or Email</label>
+        <input type="text" name="username" required>
+        <label>Password</label>
+        <input type="password" name="password" required>
+        <label><input type="checkbox" name="rememberme"> Remember Me</label>
+        <?php wp_nonce_field('realtor_login_action', 'realtor_login_nonce'); ?>
+        <input type="hidden" name="redirect_to" value="<?php echo esc_attr($redirect); ?>">
+        <input type="submit" value="Login">
+    </form>
+    <?php
+    return ob_get_clean();
+});
+
+
+add_shortcode('realtor_profile_view', function () {
+    if (!is_user_logged_in()) {
+        return '<p style="text-align:center;color:#e4002b;">Please login to view your profile.</p>';
+    }
+    $user = wp_get_current_user();
+    ob_start(); ?>
+    <div class="iqrtech-profile">
+        <div class="avatar"><?php echo esc_html(strtoupper(substr($user->display_name, 0, 2))); ?></div>
+        <h2><?php echo esc_html($user->display_name); ?></h2>
+        <p><strong>Email:</strong> <?php echo esc_html($user->user_email); ?></p>
+        <p><strong>Roles:</strong> <?php echo esc_html(implode(', ', $user->roles)); ?></p>
+        <p><strong>Registered:</strong> <?php echo esc_html(date('M j, Y', strtotime($user->user_registered))); ?></p>
+        <?php if ($mobile = get_user_meta($user->ID, 'mobile', true)): ?>
+            <p><strong>Mobile:</strong> <?php echo esc_html($mobile); ?></p>
+        <?php endif; ?>
+    </div>
+    <?php
+    return ob_get_clean();
+});
+
+
+function iqrtech_dashboard_login_protect($role, $callback)
+{
+    if (!is_user_logged_in()) {
+        $current_url = esc_url_raw(wp_unslash($_SERVER['REQUEST_URI']));
+        return do_shortcode('[realtor_login_form redirect_to="' . esc_attr($current_url) . '"]');
+    }
+
+    $user = wp_get_current_user();
+    if (!in_array($role . '_user', $user->roles) && !in_array('administrator', $user->roles)) {
+        return '<p style="color:red;text-align:center;">Access denied</p>';
+    }
+
+    return $callback();
+}
+
+
+add_action('wp_head', function () {
+    ?>
+    <style>
+        :root {
+            --iqr-main: #0a2540;
+            --iqr-accent: #00b9c9;
+            --iqr-bg: white;
+            --iqr-danger: #e4002b;
+            --iqr-success: #26bd60;
+            --iqr-card: #fff;
+            --iqr-shadow: 0 4px 24px rgba(10, 37, 64, 0.10);
+            --iqr-radius: 18px;
+            --iqr-sidebar: #fff;
+            --iqr-sidebar-active: #e3fcfc;
+            --iqr-footer: #f0f4f8;
+        }
+
+        body {
+            background: var(--iqr-bg);
+        }
+
+        .iqr-dash-wrap {
+            display: flex;
+            min-height: 700px;
+            max-width: 1280px;
+            margin: 40px auto 60px;
+            background: var(--iqr-card);
+            border-radius: var(--iqr-radius);
+            box-shadow: var(--iqr-shadow);
+            overflow: hidden;
+            flex-direction: row;
+        }
+
+        .iqr-dash-sidebar {
+            width: 260px;
+            background: var(--iqr-sidebar);
+            border-right: 1.5px solid #e3fcfc;
+            display: flex;
+            flex-direction: column;
+            padding: 0;
+            position: relative;
+            z-index: 2;
+        }
+
+        .iqr-dash-logo {
+            font-size: 2.1rem;
+            font-weight: 900;
+            text-align: center;
+            padding: 32px 0 18px;
+            border-bottom: 2px solid #e3fcfc;
+            background: linear-gradient(90deg, #00b9c9 0%, #0a2540 100%);
+            color: #fff;
+            border-radius: var(--iqr-radius) 0 0 0;
+        }
+
+        .iqr-dash-sidebar nav {
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+            margin-top: 18px;
+        }
+
+        .iqr-dash-sidebar a {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            padding: 16px 32px;
+            color: var(--iqr-main);
+            text-decoration: none;
+            font-size: 1.08rem;
+            font-weight: 600;
+            border-left: 4px solid transparent;
+            border-radius: 0 20px 20px 0;
+            transition: .2s;
+        }
+
+        .iqr-dash-sidebar a.active,
+        .iqr-dash-sidebar a:hover {
+            background: var(--iqr-sidebar-active);
+            border-left-color: var(--iqr-accent);
+            color: var(--iqr-accent);
+        }
+
+        .iqr-dash-sidebar a.logout {
+            margin-top: auto;
+            background: var(--iqr-danger);
+            color: #fff !important;
+            border-radius: 0 0 0 var(--iqr-radius);
+            font-weight: 700;
+            text-align: center;
+            justify-content: center;
+            border-left: none;
+        }
+
+        .iqr-dash-main {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            background: var(--iqr-bg);
+        }
+
+        .iqr-dash-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            background: #fff;
+            padding: 24px 36px 18px;
+            border-bottom: 1.5px solid #e3fcfc;
+            min-height: 70px;
+        }
+
+        .iqr-dash-header .user-info {
+            display: flex;
+            align-items: center;
+            gap: 16px;
+        }
+
+        .iqr-dash-header .avatar {
+            width: 44px;
+            height: 44px;
+            background: linear-gradient(135deg, #00b9c9 0%, #0a2540 100%);
+            color: #fff;
+            font-size: 1.3rem;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: 700;
+            box-shadow: 0 2px 8px rgba(0, 124, 145, .13);
+        }
+
+        .iqr-dash-header .user-name {
+            font-weight: 700;
+            color: var(--iqr-main);
+            font-size: 1.1rem;
+        }
+
+        .iqr-dash-content {
+            flex: 1;
+            padding: 36px 40px;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .iqr-dash-footer {
+            background: var(--iqr-footer);
+            color: #888;
+            text-align: right;
+            padding: 16px 36px;
+            font-size: 1rem;
+            border-top: 1.5px solid #e3fcfc;
+            border-radius: 0 0 var(--iqr-radius) 0;
+            letter-spacing: .5px;
+        }
+
+        .iqr-card {
+            background: #fff;
+            border-radius: 14px;
+            box-shadow: 0 2px 8px rgba(10, 37, 64, .07);
+            padding: 24px 20px;
+            margin-bottom: 28px;
+        }
+
+        .iqr-card h3 {
+            color: var(--iqr-main);
+            margin-bottom: 14px;
+            font-weight: 800;
+        }
+
+        .iqr-dash-content table {
+            border-collapse: separate;
+            border-spacing: 0;
+            width: 100%;
+            background: #fff;
+            border-radius: 12px;
+            overflow: hidden;
+            margin-bottom: 24px;
+            box-shadow: 0 2px 8px rgba(10, 37, 64, .07);
+        }
+
+        .iqr-dash-content th,
+        .iqr-dash-content td {
+            padding: 13px 10px;
+            text-align: left;
+            border-bottom: 1px solid #f0f0f0;
+            vertical-align: middle;
+        }
+
+        .iqr-dash-content th {
+            background: #e3fcfc;
+            color: var(--iqr-main);
+            font-weight: 700;
+        }
+
+        .iqr-btn {
+            display: inline-block;
+            background: linear-gradient(90deg, var(--iqr-main) 0%, var(--iqr-accent) 100%);
+            color: #fff !important;
+            padding: 8px 20px;
+            border-radius: 8px;
+            font-weight: 700;
+            border: none;
+            cursor: pointer;
+            text-decoration: none;
+            margin: 2px 4px 2px 0;
+            box-shadow: 0 2px 8px rgba(0, 124, 145, .09);
+            transition: .2s;
+            font-size: 1rem;
+        }
+
+        .iqr-btn:hover {
+            background: linear-gradient(90deg, var(--iqr-accent) 0%, var(--iqr-main) 100%);
+        }
+
+        .iqr-btn-danger {
+            background: var(--iqr-danger) !important;
+        }
+
+        .iqr-btn-approve {
+            background: #26bd60 !important;
+        }
+
+        .iqr-btn-view {
+            background: var(--iqr-main) !important;
+        }
+
+        .iqrtech-login-form,
+        .iqrtech-profile,
+        .iqrtech-single {
+            max-width: 700px;
+            margin: 40px auto;
+            background: #fff;
+            padding: 30px 24px;
+            border-radius: 16px;
+            box-shadow: 0 8px 32px rgba(0, 124, 145, .13);
+        }
+
+        .iqrtech-login-form h2,
+        .iqrtech-profile h2 {
+            text-align: center;
+            color: #007c91;
+            margin-bottom: 20px;
+        }
+
+        .iqrtech-form-2col {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 18px 24px;
+            max-width: 800px;
+            margin: 0 auto;
+            background: #fff;
+            border-radius: 14px;
+            box-shadow: 0 2px 8px rgba(0, 124, 145, .09);
+            padding: 32px 24px 18px;
+        }
+
+        .iqrtech-form-2col .full {
+            grid-column: 1/3;
+        }
+
+        .iqrtech-form-2col label {
+            font-weight: 600;
+            margin-bottom: 6px;
+            display: block;
+            color: #007c91;
+        }
+
+        .iqrtech-form-2col input[type=text],
+        .iqrtech-form-2col input[type=number],
+        .iqrtech-form-2col textarea,
+        .iqrtech-form-2col select {
+            width: 100%;
+            padding: 10px;
+            border: 1.5px solid #bfe6ee;
+            border-radius: 8px;
+            margin-bottom: 8px;
+            font-size: 1rem;
+            background: #f7fafc;
+            transition: border .2s;
+        }
+
+        .iqrtech-form-2col input:focus,
+        .iqrtech-form-2col textarea:focus,
+        .iqrtech-form-2col select:focus {
+            border-color: #00b9c9;
+            outline: none;
+        }
+
+        .iqrtech-form-2col input[type=file] {
+            margin-bottom: 8px;
+        }
+
+        .iqrtech-form-2col input[type=submit] {
+            background: linear-gradient(90deg, #007c91 0%, #00b9c9 100%);
+            color: #fff;
+            font-weight: 700;
+            border: none;
+            padding: 14px 0;
+            border-radius: 8px;
+            cursor: pointer;
+            box-shadow: 0 2px 8px rgba(0, 124, 145, .09);
+            font-size: 1.1rem;
+            letter-spacing: .5px;
+            margin-top: 8px;
+            width: 100%;
+            transition: .2s;
+        }
+
+        .iqrtech-form-2col input[type=submit]:hover {
+            background: linear-gradient(90deg, #00b9c9 0%, #007c91 100%);
+        }
+
+        .iqrtech-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+            gap: 22px;
+        }
+
+        .iqrtech-grid-card {
+            background: #fff;
+            border-radius: 12px;
+            box-shadow: 0 2px 8px rgba(0, 124, 145, .09);
+            padding: 0 0 18px;
+        }
+
+        .iqrtech-grid-card img {
+            width: 100%;
+            height: 160px;
+            object-fit: cover;
+            border-radius: 12px 12px 0 0;
+        }
+
+        .iqrtech-grid-card .info {
+            padding: 12px 16px;
+        }
+
+        .iqrtech-grid-card h4 {
+            margin: 0 0 8px;
+        }
+
+        .iqrtech-slider {
+            display: flex;
+            overflow-x: auto;
+            gap: 18px;
+            padding: 10px 0;
+        }
+
+        .iqrtech-slider-card {
+            min-width: 320px;
+            background: #fff;
+            border-radius: 12px;
+            box-shadow: 0 2px 8px rgba(0, 124, 145, .09);
+            padding: 0 0 18px;
+        }
+
+        .iqrtech-slider-card img {
+            width: 100%;
+            height: 180px;
+            object-fit: cover;
+            border-radius: 12px 12px 0 0;
+        }
+
+        .iqrtech-slider-card .info {
+            padding: 12px 16px;
+        }
+
+       
+        .iqrtech-search-99 {
+            background: #fff;
+            padding: 18px 16px;
+            border-radius: 10px;
+            max-width: 1000px;
+            margin: 0 auto 24px;
+            box-shadow: 0 2px 8px rgba(0, 124, 145, .08);
+        }
+
+        .iqrtech-search-tabs {
+            display: flex;
+            gap: 8px;
+            margin-bottom: 12px;
+        }
+
+        .iqrtech-search-tab {
+            padding: 8px 16px;
+            border: 1.5px solid #bfe6ee;
+            border-radius: 8px;
+            cursor: pointer;
+            font-weight: 700;
+            color: #007c91;
+            background: #f7fafc;
+        }
+
+        .iqrtech-search-tab.active {
+            background: #00b9c9;
+            color: #fff;
+            border-color: #00b9c9;
+        }
+
+        .iqrtech-search-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 12px;
+        }
+
+        .iqrtech-search-row input,
+        .iqrtech-search-row select {
+            flex: 1;
+            min-width: 130px;
+            padding: 10px;
+            border: 1.5px solid #bfe6ee;
+            border-radius: 8px;
+        }
+
+        .iqrtech-search-actions {
+            display: flex;
+            gap: 10px;
+            margin-top: 12px;
+        }
+
+        .iqrtech-search-btn {
+            background: #007c91;
+            color: #fff;
+            padding: 10px 18px;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            font-weight: 700;
+        }
+
+        .iqr-hint {
+            color: #667;
+            font-size: 0.9rem;
+        }
+
+      
+        [data-field="price"] .iqr-hint {
+            display: none;
+        }
+
+        @media (max-width:1000px) {
+            .iqr-dash-wrap {
+                flex-direction: column;
+            }
+
+            .iqr-dash-sidebar {
+                width: 100%;
+                flex-direction: row;
+                border-radius: var(--iqr-radius) var(--iqr-radius) 0 0;
+            }
+
+            .iqr-dash-sidebar nav {
+                flex-direction: row;
+            }
+
+            .iqr-dash-sidebar a {
+                padding: 16px 18px;
+                font-size: 1rem;
+            }
+
+            .iqr-dash-header,
+            .iqr-dash-footer {
+                padding: 18px 10px;
+            }
+
+            .iqr-dash-content {
+                padding: 20px 8px;
+            }
+        }
+
+        @media (max-width:700px) {
+            .iqrtech-form-2col {
+                grid-template-columns: 1fr;
+            }
+
+            .iqrtech-form-2col .full {
+                grid-column: 1/2;
+            }
+
+            .iqr-dash-content {
+                padding: 10px 2px;
+            }
+
+            .iqr-dash-header,
+            .iqr-dash-footer {
+                padding: 10px 4px;
+            }
+
+            .iqr-dash-sidebar {
+                border-radius: 12px 12px 0 0;
+            }
+
+            .iqr-dash-content th,
+            .iqr-dash-content td {
+                font-size: .95em;
+                padding: 8px 4px;
+            }
+        }
+    </style>
+    <?php
+});
+
+
+add_action('wp_footer', function () {
+?>
+<script>
+document.querySelectorAll('form.iqr-dashboard-form').forEach(function (form) {
+    
+    var typeSel = form.querySelector('select[name="es_type"]');
+    var catSel = form.querySelector('select[name="es_category"]');
+    var bedsWrap = form.querySelector('[data-field="bedrooms"]');
+    var bathsWrap = form.querySelector('[data-field="bathrooms"]');
+    var priceWrap = form.querySelector('[data-field="price"]');
+    var priceLabel = priceWrap ? priceWrap.querySelector('label') : null;
+
+    function updateFields() {
+        var typeVal = (typeSel && typeSel.value ? typeSel.value : '').trim().toLowerCase();
+        var catVal = (catSel && catSel.value ? catSel.value : '').trim().toLowerCase();
+        var showBBTypes = ['residential', 'apartment', 'villa'];
+        var showBedBath = showBBTypes.includes(typeVal);
+
+        if (bedsWrap) {
+            bedsWrap.style.display = showBedBath ? '' : 'none';
+            var bedsInput = bedsWrap.querySelector('input');
+            if (bedsInput) bedsInput.required = showBedBath;
+        }
+        if (bathsWrap) {
+            bathsWrap.style.display = showBedBath ? '' : 'none';
+            var bathsInput = bathsWrap.querySelector('input');
+            if (bathsInput) bathsInput.required = showBedBath;
+        }
+
+        if (priceLabel) priceLabel.textContent = (catVal === 'rent') ? 'Rent (INR) / month*' : 'Price (INR)*';
+    }
+
+    if (typeSel) typeSel.addEventListener('change', updateFields);
+    if (catSel) catSel.addEventListener('change', updateFields);
+
+  
+    updateFields();
+});
+       
+        document.querySelectorAll('.iqrtech-search-99').forEach(function (box) {
+            const hiddenDeal = box.querySelector('input[name="deal"]');
+            const hiddenCategory = box.querySelector('input[name="category"]');
+            const minPrice = box.querySelector('input[name="min_price"]');
+            const maxPrice = box.querySelector('input[name="max_price"]');
+
+            function updateSearchPlaceholders(val) {
+                if (!minPrice || !maxPrice) return;
+                if (val === 'rent') {
+                    minPrice.placeholder = 'Min Rent (/mo)';
+                    maxPrice.placeholder = 'Max Rent (/mo)';
+                } else {
+                    minPrice.placeholder = 'Min Price';
+                    maxPrice.placeholder = 'Max Price';
+                }
+            }
+
+            box.querySelectorAll('.iqrtech-search-tab').forEach(function (tab) {
+                tab.addEventListener('click', function (e) {
+                    e.preventDefault();
+                    const val = tab.getAttribute('data-val');
+                    box.querySelectorAll('.iqrtech-search-tab').forEach(function (t) { t.classList.remove('active'); });
+                    tab.classList.add('active');
+                    if (hiddenDeal) hiddenDeal.value = val;
+                    if (hiddenCategory) hiddenCategory.value = (val === 'rent') ? 'Rent' : (val === 'buy' ? 'Buy' : 'Sell');
+                    updateSearchPlaceholders(val);
+                });
+            });
+
+            updateSearchPlaceholders(hiddenDeal?.value || 'buy');
+        });
+                    }) ();
+    </script>
+    <?php
+});
+
+
+function iqrtech_dashboard_container_start()
+{
+    echo '<div class="iqr-dash-wrap">';
+}
+function iqrtech_dashboard_container_end()
+{
+    echo '</div>';
+}
+function iqrtech_dashboard_header()
+{
+    if (!is_user_logged_in())
+        return;
+    $user = wp_get_current_user();
+    $avatar = esc_html(strtoupper(substr($user->display_name, 0, 2)));
+    echo '<header class="iqr-dash-header">';
+    echo '<div style="font-weight:700;font-size:1.2rem;color:#00b9c9;"> Greps IQ Realtor</div>';
+    echo '<div class="user-info"><div class="avatar">' . $avatar . '</div><div class="user-name">' . esc_html($user->display_name) . '</div></div>';
+    echo '</header>';
+}
+function iqrtech_dashboard_footer()
+{
+    echo '<footer class="iqr-dash-footer">Powered by <b style="color:#00b9c9;">IQRTECH</b></footer>';
+}
+function iqrtech_dashboard_sidebar($role, $current_tab)
+{
+    $tabs = [
+        'agent' => [
+            'submit' => ['icon' => '🏠', 'label' => 'Submit Property'],
+            'listings' => ['icon' => '📋', 'label' => 'My Listings'],
+            'profile' => ['icon' => '👤', 'label' => 'Profile'],
+        ],
+        'seller' => [
+            'submit' => ['icon' => '🏠', 'label' => 'Submit Property'],
+            'listings' => ['icon' => '📋', 'label' => 'My Listings'],
+            'profile' => ['icon' => '👤', 'label' => 'Profile'],
+        ],
+        'buyer' => [
+            'profile' => ['icon' => '👤', 'label' => 'Profile'],
+        ],
+        'admin' => [
+            'dashboard' => ['icon' => '🛠️', 'label' => 'Admin Dashboard'],
+        ],
+    ];
+    echo '<aside class="iqr-dash-sidebar">';
+    echo '<div class="iqr-dash-logo">GREPS</div>';
+    echo '<nav>';
+    foreach (($tabs[$role] ?? []) as $key => $tab) {
+        $active = ($current_tab === $key) ? 'active' : '';
+        echo '<a class="' . esc_attr($active) . '" href="?tab=' . esc_attr($key) . '">' . esc_html($tab['icon'] . ' ' . $tab['label']) . '</a>';
+    }
+    echo '</nav>';
+    echo '<a class="logout" href="' . esc_url(wp_logout_url(home_url('/'))) . '">🚪 Logout</a>';
+    echo '</aside>';
+}
+
+
+add_shortcode('agent_dashboard', function () {
+    if (!is_user_logged_in())
+        return '<p style="color:red;">Login required.</p>';
+    $user = wp_get_current_user();
+    $allowed_roles = ['agent_user', 'seller_user', 'administrator'];
+    if (!array_intersect($allowed_roles, $user->roles)) {
+        return '<p style="color:red;">Only agents or sellers can access the dashboard.</p>';
+    }
+    $tab = isset($_GET['tab']) ? sanitize_text_field($_GET['tab']) : 'submit';
+
+    ob_start();
+    ?>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" />
+    <style>
+    .iqr-dashboard { display: flex; min-height: 100vh; width: 100vw; background: #f7fafd; font-family: 'Inter', Arial, sans-serif; margin: 0; padding: 0; }
+    .iqr-dashboard-sidebar { width: 240px; background: #fff; border-right: 1px solid #e3f2fd; display: flex; flex-direction: column; padding: 32px 18px; min-height: 100vh; box-shadow: 0 2px 12px rgba(0,0,0,0.04);}
+    .iqr-dashboard-sidebar .logo { font-size: 1.6rem; font-weight: 900; color: #2196f3; margin-bottom: 32px; letter-spacing: 1px;}
+    .iqr-dashboard-sidebar a { color: #222; text-decoration: none; font-weight: 600; font-size: 1.08rem; padding: 10px 0; border-radius: 8px; transition: background .2s; width: 100%; display: block; margin-bottom: 6px;}
+    .iqr-dashboard-sidebar a.active, .iqr-dashboard-sidebar a:hover { background: #e3f2fd; color: #2196f3;}
+    .iqr-dashboard-main { flex: 1; background: #fff; border-radius: 0; box-shadow: none; padding: 40px 40px 40px 40px; min-width: 0; display: flex; flex-direction: column;}
+    .iqr-dashboard-main h2 { font-size: 1.5rem; font-weight: 800; color: #2196f3; margin-bottom: 24px;}
+    @media (max-width: 900px) { .iqr-dashboard { flex-direction: column; } .iqr-dashboard-sidebar { width: 100%; flex-direction: row; border-right: none; border-bottom: 1px solid #e3f2fd; min-height: unset; padding: 16px 8px;} .iqr-dashboard-main { padding: 20px 8px; } }
+    </style>
+    <div class="iqr-dashboard">
+      <aside class="iqr-dashboard-sidebar">
+        <div class="logo"><i class="fa fa-building"></i> Agent Panel</div>
+        <a href="?tab=submit" class="<?php echo ($tab == 'submit') ? 'active' : ''; ?>"><i class="fa fa-plus"></i> Submit Property</a>
+        <a href="?tab=listings" class="<?php echo ($tab == 'listings') ? 'active' : ''; ?>"><i class="fa fa-list"></i> My Listings</a>
+        <a href="?tab=profile" class="<?php echo ($tab == 'profile') ? 'active' : ''; ?>"><i class="fa fa-user"></i> Profile</a>
+        <a href="<?php echo esc_url(wp_logout_url(home_url('/'))); ?>"><i class="fa fa-sign-out-alt"></i> Logout</a>
+      </aside>
+      <main class="iqr-dashboard-main">
+        <?php if ($tab == 'submit'): ?>
+          <h2><i class="fa fa-plus"></i> Submit New Property</h2>
+          <?php echo do_shortcode('[agent_submit_form layout="dashboard"]'); ?>
+        <?php elseif ($tab == 'listings'): ?>
+          <h2><i class="fa fa-list"></i> My Listings</h2>
+          <?php if (function_exists('iqrtech_render_my_listings')) iqrtech_render_my_listings(true); ?>
+        <?php elseif ($tab == 'profile'): ?>
+          <h2><i class="fa fa-user"></i> My Profile</h2>
+          <?php echo do_shortcode('[realtor_profile_view]'); ?>
+        <?php else: ?>
+          <h2>Welcome, <?php echo esc_html($user->display_name); ?>!</h2>
+          <p>This is your agent dashboard. Use the sidebar to navigate.</p>
+        <?php endif; ?>
+      </main>
+    </div>
+    <?php
+    return ob_get_clean();
+});
+
+add_shortcode('seller_dashboard', function () {
+    if (!is_user_logged_in())
+        return '<p style="color:red;">Login required.</p>';
+    $user = wp_get_current_user();
+    $allowed_roles = ['seller_user', 'administrator'];
+    if (!array_intersect($allowed_roles, $user->roles)) {
+        return '<p style="color:red;">Only sellers can access the dashboard.</p>';
+    }
+    $tab = isset($_GET['tab']) ? sanitize_text_field($_GET['tab']) : 'submit';
+
+    ob_start();
+    ?>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" />
+    <style>
+        .iqr-dashboard {
+            display: flex;
+            min-height: 100vh;
+            width: 100vw;
+            background: #f7fafd;
+            font-family: 'Inter', Arial, sans-serif;
+            margin: 0;
+            padding: 0;
+        }
+
+        .iqr-dashboard-sidebar {
+            width: 240px;
+            background: #fff;
+            border-right: 1px solid #ffe0b2;
+            display: flex;
+            flex-direction: column;
+            padding: 32px 18px;
+            min-height: 100vh;
+            box-shadow: 0 2px 12px rgba(0, 0, 0, 0.04);
+        }
+
+        .iqr-dashboard-sidebar .logo {
+            font-size: 1.6rem;
+            font-weight: 900;
+            color: #ff9800;
+            margin-bottom: 32px;
+            letter-spacing: 1px;
+        }
+
+        .iqr-dashboard-sidebar a {
+            color: #222;
+            text-decoration: none;
+            font-weight: 600;
+            font-size: 1.08rem;
+            padding: 10px 0;
+            border-radius: 8px;
+            transition: background .2s;
+            width: 100%;
+            display: block;
+            margin-bottom: 6px;
+        }
+
+        .iqr-dashboard-sidebar a.active,
+        .iqr-dashboard-sidebar a:hover {
+            background: #fff3e0;
+            color: #ff9800;
+        }
+
+        .iqr-dashboard-main {
+            flex: 1;
+            background: #fff;
+            border-radius: 0;
+            box-shadow: none;
+            padding: 40px 40px 40px 40px;
+            min-width: 0;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .iqr-dashboard-main h2 {
+            font-size: 1.5rem;
+            font-weight: 800;
+            color: #ff9800;
+            margin-bottom: 24px;
+        }
+
+        @media (max-width: 900px) {
+            .iqr-dashboard {
+                flex-direction: column;
+            }
+
+            .iqr-dashboard-sidebar {
+                width: 100%;
+                flex-direction: row;
+                border-right: none;
+                border-bottom: 1px solid #ffe0b2;
+                min-height: unset;
+                padding: 16px 8px;
+            }
+
+            .iqr-dashboard-main {
+                padding: 20px 8px;
+            }
+        }
+    </style>
+    <div class="iqr-dashboard">
+        <aside class="iqr-dashboard-sidebar">
+            <div class="logo"><i class="fa fa-user-tie"></i> Seller Panel</div>
+            <a href="?tab=submit" class="<?php echo ($tab == 'submit') ? 'active' : ''; ?>"><i class="fa fa-plus"></i>
+                Submit Property</a>
+            <a href="?tab=listings" class="<?php echo ($tab == 'listings') ? 'active' : ''; ?>"><i class="fa fa-list"></i>
+                My Listings</a>
+            <a href="?tab=profile" class="<?php echo ($tab == 'profile') ? 'active' : ''; ?>"><i class="fa fa-user"></i>
+                Profile</a>
+            <a href="<?php echo esc_url(wp_logout_url(home_url('/'))); ?>"><i class="fa fa-sign-out-alt"></i> Logout</a>
+        </aside>
+        <main class="iqr-dashboard-main">
+            <?php if ($tab == 'submit'): ?>
+                <h2><i class="fa fa-plus"></i> Submit New Property</h2>
+                <?php echo do_shortcode('[agent_submit_form layout="dashboard"]'); ?>
+            <?php elseif ($tab == 'listings'): ?>
+                <h2><i class="fa fa-list"></i> My Listings</h2>
+                <?php if (function_exists('iqrtech_render_my_listings'))
+                    iqrtech_render_my_listings(true); ?>
+            <?php elseif ($tab == 'profile'): ?>
+                <h2><i class="fa fa-user"></i> My Profile</h2>
+                <?php echo do_shortcode('[realtor_profile_view]'); ?>
+            <?php else: ?>
+                <h2>Welcome, <?php echo esc_html($user->display_name); ?>!</h2>
+                <p>This is your seller dashboard. Use the sidebar to navigate.</p>
+            <?php endif; ?>
+        </main>
+    </div>
+    <?php
+    return ob_get_clean();
+});
+
+add_shortcode('buyer_dashboard', function () {
+    if (!is_user_logged_in())
+        return '<p style="color:red;">Login required.</p>';
+    $user = wp_get_current_user();
+    $allowed_roles = ['buyer_user', 'administrator'];
+    if (!array_intersect($allowed_roles, $user->roles)) {
+        return '<p style="color:red;">Only buyers can access the dashboard.</p>';
+    }
+    $tab = isset($_GET['tab']) ? sanitize_text_field($_GET['tab']) : 'profile';
+
+    ob_start();
+    ?>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" />
+    <style>
+        .iqr-dashboard {
+            display: flex;
+            min-height: 100vh;
+            width: 100vw;
+            background: #f7fafd;
+            font-family: 'Inter', Arial, sans-serif;
+            margin: 0;
+            padding: 0;
+        }
+
+        .iqr-dashboard-sidebar {
+            width: 240px;
+            background: #fff;
+            border-right: 1px solid #c8e6c9;
+            display: flex;
+            flex-direction: column;
+            padding: 32px 18px;
+            min-height: 100vh;
+            box-shadow: 0 2px 12px rgba(0, 0, 0, 0.04);
+        }
+
+        .iqr-dashboard-sidebar .logo {
+            font-size: 1.6rem;
+            font-weight: 900;
+            color: #43a047;
+            margin-bottom: 32px;
+            letter-spacing: 1px;
+        }
+
+        .iqr-dashboard-sidebar a {
+            color: #222;
+            text-decoration: none;
+            font-weight: 600;
+            font-size: 1.08rem;
+            padding: 10px 0;
+            border-radius: 8px;
+            transition: background .2s;
+            width: 100%;
+            display: block;
+            margin-bottom: 6px;
+        }
+
+        .iqr-dashboard-sidebar a.active,
+        .iqr-dashboard-sidebar a:hover {
+            background: #e8f5e9;
+            color: #43a047;
+        }
+
+        .iqr-dashboard-main {
+            flex: 1;
+            background: #fff;
+            border-radius: 0;
+            box-shadow: none;
+            padding: 40px 40px 40px 40px;
+            min-width: 0;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .iqr-dashboard-main h2 {
+            font-size: 1.5rem;
+            font-weight: 800;
+            color: #43a047;
+            margin-bottom: 24px;
+        }
+
+        @media (max-width: 900px) {
+            .iqr-dashboard {
+                flex-direction: column;
+            }
+
+            .iqr-dashboard-sidebar {
+                width: 100%;
+                flex-direction: row;
+                border-right: none;
+                border-bottom: 1px solid #c8e6c9;
+                min-height: unset;
+                padding: 16px 8px;
+            }
+
+            .iqr-dashboard-main {
+                padding: 20px 8px;
+            }
+        }
+    </style>
+    <div class="iqr-dashboard">
+        <aside class="iqr-dashboard-sidebar">
+            <div class="logo"><i class="fa fa-user"></i> Buyer Panel</div>
+            <a href="?tab=profile" class="<?php echo ($tab == 'profile') ? 'active' : ''; ?>"><i class="fa fa-user"></i>
+                Profile</a>
+            <a href="<?php echo esc_url(wp_logout_url(home_url('/'))); ?>"><i class="fa fa-sign-out-alt"></i> Logout</a>
+        </aside>
+        <main class="iqr-dashboard-main">
+            <?php if ($tab == 'profile'): ?>
+                <h2><i class="fa fa-user"></i> My Profile</h2>
+                <?php echo do_shortcode('[realtor_profile_view]'); ?>
+            <?php else: ?>
+                <h2>Welcome, <?php echo esc_html($user->display_name); ?>!</h2>
+                <p>This is your buyer dashboard. Use the sidebar to navigate.</p>
+            <?php endif; ?>
+        </main>
+    </div>
+    <?php
+    return ob_get_clean();
+});
+
+function iqrtech_render_dashboard($role)
+{
+    $tab = sanitize_text_field($_GET['tab'] ?? ($role === 'buyer' ? 'profile' : 'submit'));
+    ob_start();
+    iqrtech_dashboard_container_start();
+    iqrtech_dashboard_sidebar($role, $tab);
+    echo '<main class="iqr-dash-main">';
+    iqrtech_dashboard_header();
+    echo '<div class="iqr-dash-content">';
+
+    if ($tab === 'submit' && $role !== 'buyer') {
+        echo '<h2>🏠 Submit New Property</h2>';
+        echo do_shortcode('[agent_submit_form]');
+    } elseif ($tab === 'listings' && $role !== 'buyer') { 
+        echo '<h2>📋 My Listings</h2>';
+        iqrtech_render_my_listings(true);
+    } elseif ($tab === 'profile') {
+        echo '<h2>👤 My Profile</h2>';
+        echo do_shortcode('[realtor_profile_view]');
+    } else {
+        echo '<p>Select a section from the sidebar.</p>';
+    }
+
+    echo '</div>';
+    iqrtech_dashboard_footer();
+    echo '</main>';
+    iqrtech_dashboard_container_end();
+    return ob_get_clean();
+}
+
+
+add_shortcode('admin_dashboard', function () {
+    if (!current_user_can('administrator'))
+        return '<p style="color:red;">Admins only.</p>';
+    $tab = isset($_GET['tab']) ? sanitize_text_field($_GET['tab']) : 'dashboard';
+    ob_start(); ?>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" />
+    <style>
+        .dashboard-wrap {
+            width: 100vw;
+            min-height: 100vh;
+            margin: 0;
+            padding: 0;
+            background: #f7fafd;
+            color: #222;
+            font-family: Inter, system-ui, Arial, sans-serif;
+        }
+        .dashboard-container {
+            width: 100%;
+            margin: 0;
+            padding: 0;
+            display: flex;
+            min-height: 100vh;
+        }
+        .dashboard-sidebar {
+            width: 240px;
+            background: #fff;
+            border-right: 1px solid #fce4ec;
+            box-shadow: 0 2px 12px rgba(0,0,0,0.04);
+            padding: 32px 18px;
+            display: flex;
+            flex-direction: column;
+            gap: 18px;
+            min-width: 180px;
+            align-items: flex-start;
+            z-index: 2;
+        }
+        .dashboard-sidebar .logo {
+            font-size: 1.6rem;
+            font-weight: 900;
+            color: #e91e63;
+            margin-bottom: 24px;
+            letter-spacing: 1px;
+        }
+        .dashboard-sidebar a {
+            color: #222;
+            text-decoration: none;
+            font-weight: 600;
+            font-size: 1.08rem;
+            padding: 10px 0;
+            border-radius: 8px;
+            transition: background .2s;
+            width: 100%;
+            display: block;
+        }
+        .dashboard-sidebar a.active,
+        .dashboard-sidebar a:hover {
+            background: #fce4ec;
+            color: #e91e63;
+        }
+        .dashboard-main {
+            flex: 1;
+            background: #fff;
+            border-radius: 0;
+            box-shadow: none;
+            padding: 32px 24px;
+            min-width: 0;
+            width: 100%;
+            display: flex;
+            flex-direction: column;
+        }
+        .dashboard-main h2 {
+            font-size: 1.5rem;
+            font-weight: 800;
+            color: #e91e63;
+            margin-bottom: 24px;
+        }
+        .dashboard-table-wrap {
+            width: 100%;
+            overflow-x: auto;
+        }
+        .dashboard-main table {
+            width: 100%;
+            border-collapse: separate;
+            border-spacing: 0;
+            background: #fff;
+            border-radius: 12px;
+            overflow: hidden;
+            margin-bottom: 24px;
+            box-shadow: 0 2px 8px rgba(10, 37, 64, .07);
+            min-width: 900px;
+        }
+        .dashboard-main th,
+        .dashboard-main td {
+            padding: 13px 10px;
+            text-align: left;
+            border-bottom: 1px solid #f0f0f0;
+            vertical-align: middle;
+        }
+        .dashboard-main th {
+            background: #fce4ec;
+            color: #e91e63;
+            font-weight: 700;
+        }
+        .dashboard-action-btns {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+        }
+        .dashboard-btn {
+            display: inline-block;
+            background: #e91e63;
+            color: #fff !important;
+            padding: 7px 18px;
+            border-radius: 8px;
+            font-weight: 700;
+            border: none;
+            cursor: pointer;
+            text-decoration: none;
+            font-size: 1rem;
+            transition: background .2s;
+        }
+        .dashboard-btn.view { background: #2196f3; }
+        .dashboard-btn.approve { background: #26bd60; }
+        .dashboard-btn.decline { background: #e4002b; }
+        .dashboard-btn:hover { opacity: 0.9; }
+        @media (max-width: 1000px) {
+            .dashboard-container {
+                flex-direction: column;
+            }
+            .dashboard-sidebar {
+                width: 100%;
+                flex-direction: row;
+                border-radius: 0;
+                border-right: none;
+                border-bottom: 1px solid #fce4ec;
+                min-width: unset;
+                padding: 16px 8px;
+                gap: 8px;
+            }
+            .dashboard-main {
+                padding: 20px 8px;
+            }
+        }
+        @media (max-width: 700px) {
+            .dashboard-main {
+                padding: 10px 2px;
+            }
+            .dashboard-sidebar {
+                padding: 10px 4px;
+                font-size: 0.98em;
+            }
+            .dashboard-main th,
+            .dashboard-main td {
+                font-size: .95em;
+                padding: 8px 4px;
+            }
+            .dashboard-main table {
+                min-width: 700px;
+            }
+        }
+    </style>
+    <div class="dashboard-wrap">
+        <div class="dashboard-container">
+            <aside class="dashboard-sidebar">
+                <div class="logo"><i class="fa fa-cogs"></i> Admin Panel</div>
+                <a href="?tab=dashboard" class="<?php echo ($tab == 'dashboard') ? 'active' : ''; ?>"><i class="fa fa-tachometer-alt"></i> Dashboard</a>
+                <a href="?tab=agents" class="<?php echo ($tab == 'agents') ? 'active' : ''; ?>"><i class="fa fa-user-tie"></i> Agents</a>
+                <a href="?tab=sellers" class="<?php echo ($tab == 'sellers') ? 'active' : ''; ?>"><i class="fa fa-user"></i> Sellers</a>
+                <a href="?tab=buyers" class="<?php echo ($tab == 'buyers') ? 'active' : ''; ?>"><i class="fa fa-users"></i> Buyers</a>
+                <a href="?tab=properties" class="<?php echo ($tab == 'properties') ? 'active' : ''; ?>"><i class="fa fa-building"></i> Properties</a>
+                <a href="<?php echo esc_url(wp_logout_url(home_url('/'))); ?>"><i class="fa fa-sign-out-alt"></i> Logout</a>
+            </aside>
+            <main class="dashboard-main">
+                <?php if ($tab == 'dashboard'): ?>
+                    <h2><i class="fa fa-tachometer-alt"></i> Admin Dashboard</h2>
+                    <p>Welcome, <?php echo esc_html(wp_get_current_user()->display_name); ?>! Use the sidebar to manage users and properties.</p>
+                <?php elseif ($tab == 'agents'): ?>
+                    <h2><i class="fa fa-user-tie"></i> Agents</h2>
+                    <?php
+                    $users = get_users(['role' => 'agent_user', 'number' => 100]);
+                    if (empty($users)) {
+                        echo '<p style="color:#888;font-style:italic;">No agents found.</p>';
+                    } else {
+                        echo '<div class="dashboard-table-wrap"><table><thead><tr><th>Name</th><th>Email</th><th>Registered</th></tr></thead><tbody>';
+                        foreach ($users as $user) {
+                            echo '<tr>';
+                            echo '<td>' . esc_html($user->display_name) . '</td>';
+                            echo '<td>' . esc_html($user->user_email) . '</td>';
+                            echo '<td>' . esc_html(date('M j, Y', strtotime($user->user_registered))) . '</td>';
+                            echo '</tr>';
+                        }
+                        echo '</tbody></table></div>';
+                    }
+                    ?>
+                <?php elseif ($tab == 'sellers'): ?>
+                    <h2><i class="fa fa-user"></i> Sellers</h2>
+                    <?php
+                    $users = get_users(['role' => 'seller_user', 'number' => 100]);
+                    if (empty($users)) {
+                        echo '<p style="color:#888;font-style:italic;">No sellers found.</p>';
+                    } else {
+                        echo '<div class="dashboard-table-wrap"><table><thead><tr><th>Name</th><th>Email</th><th>Registered</th></tr></thead><tbody>';
+                        foreach ($users as $user) {
+                            echo '<tr>';
+                            echo '<td>' . esc_html($user->display_name) . '</td>';
+                            echo '<td>' . esc_html($user->user_email) . '</td>';
+                            echo '<td>' . esc_html(date('M j, Y', strtotime($user->user_registered))) . '</td>';
+                            echo '</tr>';
+                        }
+                        echo '</tbody></table></div>';
+                    }
+                    ?>
+                <?php elseif ($tab == 'buyers'): ?>
+                    <h2><i class="fa fa-users"></i> Buyers</h2>
+                    <?php
+                    $users = get_users(['role' => 'buyer_user', 'number' => 100]);
+                    if (empty($users)) {
+                        echo '<p style="color:#888;font-style:italic;">No buyers found.</p>';
+                    } else {
+                        echo '<div class="dashboard-table-wrap"><table><thead><tr><th>Name</th><th>Email</th><th>Registered</th></tr></thead><tbody>';
+                        foreach ($users as $user) {
+                            echo '<tr>';
+                            echo '<td>' . esc_html($user->display_name) . '</td>';
+                            echo '<td>' . esc_html($user->user_email) . '</td>';
+                            echo '<td>' . esc_html(date('M j, Y', strtotime($user->user_registered))) . '</td>';
+                            echo '</tr>';
+                        }
+                        echo '</tbody></table></div>';
+                    }
+                    ?>
+                <?php elseif ($tab == 'properties'): ?>
+                    <h2><i class="fa fa-building"></i> Properties</h2>
+                    <?php
+                    $args = [
+                        'post_type' => 'es_property',
+                        'post_status' => ['publish', 'pending'],
+                        'orderby' => 'date',
+                        'order' => 'DESC',
+                        'posts_per_page' => 50,
+                    ];
+                    $properties = new WP_Query($args);
+                    if ($properties->have_posts()) {
+                        echo '<div class="dashboard-table-wrap"><table><thead><tr>
+                            <th>Title</th>
+                            <th>Agent</th>
+                            <th>Status</th>
+                            <th>Type</th>
+                            <th>Category</th>
+                            <th>Price</th>
+                            <th>Area</th>
+                            <th>Location</th>
+                            <th>Actions</th>
+                        </tr></thead><tbody>';
+                        while ($properties->have_posts()) {
+                            $properties->the_post();
+                            $id = get_the_ID();
+                            $status = get_post_status();
+                            $price = (float) get_post_meta($id, 'es_field_price', true);
+                            $area = (float) get_post_meta($id, 'es_field_area_sqft', true);
+                            $address = get_post_meta($id, 'es_field_address', true);
+                            $type = get_post_meta($id, 'es_field_type', true);
+                            $category = get_post_meta($id, 'es_field_category', true);
+                            $author = get_userdata(get_post_field('post_author', $id))->display_name;
+                            $view_url = esc_url(add_query_arg('property_id', $id, site_url('/property-details')));
+                            $approve_url = wp_nonce_url(admin_url('admin-post.php?action=property_approve&pid=' . $id), 'property_approve_' . $id);
+                            $decline_url = wp_nonce_url(admin_url('admin-post.php?action=property_decline&pid=' . $id), 'property_decline_' . $id);
+
+                            echo '<tr>';
+                            echo '<td>' . esc_html(get_the_title()) . '</td>';
+                            echo '<td>' . esc_html($author) . '</td>';
+                            echo '<td>' . ($status === 'pending' ? '<span style="color:#e67300;">Pending</span>' : '<span style="color:green;">Published</span>') . '</td>';
+                            echo '<td>' . esc_html($type) . '</td>';
+                            echo '<td>' . esc_html($category) . '</td>';
+                            echo '<td>₹' . number_format_i18n($price) . '</td>';
+                            echo '<td>' . number_format_i18n($area) . '</td>';
+                            echo '<td>' . esc_html(wp_trim_words($address, 4)) . '</td>';
+                            echo '<td><div class="dashboard-action-btns">';
+                            echo '<a href="' . $view_url . '" class="dashboard-btn view" target="_blank">View</a>';
+                            if ($status === 'pending') {
+                                echo '<a href="' . esc_url($approve_url) . '" class="dashboard-btn approve">Approve</a>';
+                                echo '<a href="' . esc_url($decline_url) . '" class="dashboard-btn decline" onclick="return confirm(\'Decline and move to trash?\')">Decline</a>';
+                            }
+                            echo '</div></td>';
+                            echo '</tr>';
+                        }
+                        wp_reset_postdata();
+                        echo '</tbody></table></div>';
+                    } else {
+                        echo '<p>No properties found.</p>';
+                    }
+                    ?>
+                <?php endif; ?>
+            </main>
+        </div>
+    </div>
+    <?php
+    return ob_get_clean();
+});
+
+
+add_action('admin_post_property_approve', function () {
+    if (!current_user_can('administrator') || empty($_GET['pid']))
+        wp_die('Unauthorized access');
+    $pid = (int) $_GET['pid'];
+    check_admin_referer('property_approve_' . $pid);
+
+    wp_update_post(['ID' => $pid, 'post_status' => 'publish']);
+    $post = get_post($pid);
+    if ($post) {
+        $author_email = get_the_author_meta('user_email', $post->post_author);
+        $title = get_the_title($pid);
+        iqrtech_send_html_mail($author_email, 'Your Property Approved', '<h2>Approved</h2><p>Your property <b>' . esc_html($title) . '</b> has been published.</p>');
+    }
+    wp_safe_redirect(wp_get_referer() ?: admin_url());
+    exit;
+});
+add_action('admin_post_property_decline', function () {
+    if (!current_user_can('administrator') || empty($_GET['pid']))
+        wp_die('Unauthorized access');
+    $pid = (int) $_GET['pid'];
+    check_admin_referer('property_decline_' . $pid);
+
+    $post = get_post($pid);
+    if ($post) {
+        $author_email = get_the_author_meta('user_email', $post->post_author);
+        $title = get_the_title($pid);
+        iqrtech_send_html_mail($author_email, 'Your Property Declined', '<h2>Declined</h2><p>Your property <b>' . esc_html($title) . '</b> has been moved to trash.</p>');
+        wp_trash_post($pid);
+    }
+    wp_safe_redirect(wp_get_referer() ?: admin_url());
+    exit;
+});
+
+
+add_shortcode('agent_submit_form', function ($atts = []) {
+    if (!is_user_logged_in())
+        return '<p style="color:red;">Login required.</p>';
+    $user = wp_get_current_user();
+    $allowed_roles = ['agent_user', 'seller_user', 'administrator'];
+    if (!array_intersect($allowed_roles, $user->roles)) {
+        return '<p style="color:red;">Only agents or sellers can submit properties.</p>';
+    }
+    $atts = shortcode_atts(['layout' => 'dashboard'], $atts);
+    $form_class = ($atts['layout'] === 'dashboard') ? 'iqr-dashboard-form' : 'submitform-form';
+
+    $success = '';
+    $error = '';
+    if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['es_submit_nonce']) && wp_verify_nonce($_POST['es_submit_nonce'], 'es_submit_action')) {
+        $title = sanitize_text_field($_POST['es_title'] ?? '');
+        $desc = wp_kses_post($_POST['es_desc'] ?? '');
+        $price = (float) ($_POST['es_price'] ?? 0);
+        $addr = sanitize_text_field($_POST['es_address'] ?? '');
+        $type = sanitize_text_field($_POST['es_type'] ?? '');
+        $cat = sanitize_text_field($_POST['es_category'] ?? '');
+        $bed = ($_POST['es_bedrooms'] !== '' ? (int) $_POST['es_bedrooms'] : '');
+        $bath = ($_POST['es_bathrooms'] !== '' ? (int) $_POST['es_bathrooms'] : '');
+        $area = (float) ($_POST['es_area_sqft'] ?? 0);
+        $ppsq = (float) ($_POST['es_ppsqft'] ?? 0);
+        $amenities = isset($_POST['es_amenities']) ? array_map('sanitize_text_field', $_POST['es_amenities']) : [];
+        $specs = isset($_POST['es_specifications']) ? array_map('sanitize_text_field', $_POST['es_specifications']) : [];
+        $floor = sanitize_text_field($_POST['es_floor'] ?? '');
+        $facing = sanitize_text_field($_POST['es_facing'] ?? '');
+        $maintenance = sanitize_text_field($_POST['es_maintenance'] ?? '');
+        $possession = sanitize_text_field($_POST['es_possession'] ?? '');
+
+        if ($ppsq <= 0 && $area > 0 && $price > 0)
+            $ppsq = round($price / $area, 2);
+
+        $pid = wp_insert_post([
+            'post_type' => 'es_property',
+            'post_title' => $title,
+            'post_content' => $desc,
+            'post_status' => 'pending',
+            'post_author' => $user->ID,
+        ]);
+        if ($pid) {
+            update_post_meta($pid, 'es_field_price', $price);
+            update_post_meta($pid, 'es_field_address', $addr);
+            update_post_meta($pid, 'es_field_type', $type);
+            update_post_meta($pid, 'es_field_category', $cat);
+            update_post_meta($pid, 'es_field_bedrooms', $bed);
+            update_post_meta($pid, 'es_field_bathrooms', $bath);
+            update_post_meta($pid, 'es_field_area_sqft', $area);
+            update_post_meta($pid, 'es_field_ppsqft', $ppsq);
+            update_post_meta($pid, 'es_field_amenities', $amenities);
+            update_post_meta($pid, 'es_field_specifications', $specs);
+            update_post_meta($pid, 'es_field_floor', $floor);
+            update_post_meta($pid, 'es_field_facing', $facing);
+            update_post_meta($pid, 'es_field_maintenance', $maintenance);
+            update_post_meta($pid, 'es_field_possession', $possession);
+
+            if (!empty($_FILES['es_image']['name'])) {
+                require_once ABSPATH . 'wp-admin/includes/file.php';
+                $upload = wp_handle_upload($_FILES['es_image'], ['test_form' => false]);
+                if (!isset($upload['error']) && isset($upload['file'])) {
+                    $filetype = wp_check_filetype($upload['file'], null);
+                    $attach_id = wp_insert_attachment([
+                        'post_mime_type' => $filetype['type'],
+                        'post_title' => sanitize_file_name($_FILES['es_image']['name']),
+                        'post_content' => '',
+                        'post_status' => 'inherit'
+                    ], $upload['file'], $pid);
+                    require_once ABSPATH . 'wp-admin/includes/image.php';
+                    $attach_data = wp_generate_attachment_metadata($attach_id, $upload['file']);
+                    wp_update_attachment_metadata($attach_id, $attach_data);
+                    set_post_thumbnail($pid, $attach_id);
+                }
+            }
+            $success = '<div style="color:green;font-weight:600;margin-bottom:10px;">Property submitted for review!</div>';
+        } else {
+            $error = '<div style="color:red;font-weight:600;margin-bottom:10px;">Error submitting property.</div>';
+        }
+    }
+
+    
+    $amenities_list = ['Lift', 'Gym', 'Power Backup', '24/7 Security'];
+    $specs_list = [
+        'Modular Kitchen with Chimney',
+        'Vitrified Tiles Flooring',
+        'CP Fittings by Kohler',
+        'Double-glazed Windows'
+    ];
+
+    ?>
+    <style>
+    .iqr-dashboard-form {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 24px 32px;
+        width: 100%;
+        max-width: 900px;
+        margin: 0 auto;
+        background: #fff;
+        border-radius: 16px;
+        box-shadow: 0 2px 12px rgba(0,0,0,0.04);
+        padding: 32px 24px;
+    }
+    .iqr-dashboard-form .full { grid-column: 1/3; }
+    .iqr-dashboard-form label { font-weight: 600; margin-bottom: 6px; display: block; color: #2196f3; }
+    .iqr-dashboard-form input[type=text], .iqr-dashboard-form input[type=number], .iqr-dashboard-form textarea, .iqr-dashboard-form select {
+        width: 100%; padding: 10px; border: 1.5px solid #bfe6ee; border-radius: 8px; margin-bottom: 8px; font-size: 1rem; background: #fff; color: #222;
+    }
+    .iqr-dashboard-form input:focus, .iqr-dashboard-form textarea:focus, .iqr-dashboard-form select:focus { border-color: #2196f3; outline: none; }
+    .iqr-dashboard-form input[type=file] { margin-bottom: 8px; }
+    .iqr-dashboard-form input[type=submit] { background: #2196f3; color: #fff; font-weight: 700; border: none; padding: 14px 0; border-radius: 8px; cursor: pointer; font-size: 1.1rem; width: 100%; transition: .2s; margin-top: 8px;}
+    .iqr-dashboard-form input[type=submit]:hover { background: #1769aa; }
+    .iqr-dashboard-form .checkbox-group label { font-weight: 400; color: #222; margin-right: 18px; margin-bottom: 0; display: inline-block; }
+    @media (max-width: 700px) { .iqr-dashboard-form { grid-template-columns: 1fr; } .iqr-dashboard-form .full { grid-column: 1/2; } }
+    </style>
+    <?php echo $success . $error; ?>
+    <form method="post" enctype="multipart/form-data" class="<?php echo esc_attr($form_class); ?>" autocomplete="off">
+        <div>
+            <label>Title*</label>
+            <input type="text" name="es_title" required>
+        </div>
+        <div class="full" data-field="price">
+            <label>Price (INR)*</label>
+            <input type="number" name="es_price" min="0" step="1" required>
+        </div>
+        <div>
+            <label>Type*</label>
+            <select name="es_type" required>
+                <option value="">Select Type</option>
+                <option value="Residential">Residential</option>
+                <option value="Commercial">Commercial</option>
+                <option value="Apartment">Apartment</option>
+                <option value="Villa">Villa</option>
+                <option value="Plot">Plot</option>
+            </select>
+        </div>
+        <div>
+            <label>Category*</label>
+            <select name="es_category" required>
+                <option value="">Select Category</option>
+                <option value="Rent">Rent</option>
+                <option value="Sell">Sell</option>
+                <option value="Buy">Buy</option>
+            </select>
+        </div>
+        <div data-field="bedrooms">
+            <label>Bedrooms*</label>
+            <input type="number" name="es_bedrooms" min="0">
+        </div>
+        <div data-field="bathrooms">
+            <label>Bathrooms*</label>
+            <input type="number" name="es_bathrooms" min="0">
+        </div>
+        <div>
+            <label>Area (sq ft)*</label>
+            <input type="number" name="es_area_sqft" step="1" min="0" required>
+        </div>
+        <div>
+            <label>Price per sq ft</label>
+            <input type="number" name="es_ppsqft" step="1" min="0">
+        </div>
+        <div class="full">
+            <label>Address*</label>
+            <input type="text" name="es_address" required>
+        </div>
+        <div class="full">
+            <label>Description</label>
+            <textarea name="es_desc" rows="4"></textarea>
+        </div>
+        <div class="full">
+            <label>Image</label>
+            <input type="file" name="es_image" accept="image/*">
+        </div>
+        <div class="full">
+            <label>Amenities</label>
+            <div class="checkbox-group">
+                <?php foreach ($amenities_list as $am): ?>
+                    <label>
+                        <input type="checkbox" name="es_amenities[]" value="<?php echo esc_attr($am); ?>">
+                        <?php echo esc_html($am); ?>
+                    </label>
+                <?php endforeach; ?>
+            </div>
+        </div>
+        <div class="full">
+            <label>Property Details</label>
+            <div style="display:flex;gap:12px;flex-wrap:wrap;">
+                <div>
+                    <label>Floor</label>
+                    <input type="text" name="es_floor" placeholder="e.g. 5 of 12">
+                </div>
+                <div>
+                    <label>Facing</label>
+                    <input type="text" name="es_facing" placeholder="e.g. East">
+                </div>
+                <div>
+                    <label>Maintenance</label>
+                    <input type="text" name="es_maintenance" placeholder="e.g. ₹ 2,500/mo">
+                </div>
+                <div>
+                    <label>Possession</label>
+                    <input type="text" name="es_possession" placeholder="e.g. Ready to move">
+                </div>
+            </div>
+        </div>
+        <div class="full">
+            <label>Specifications</label>
+            <div class="checkbox-group">
+                <?php foreach ($specs_list as $spec): ?>
+                    <label>
+                        <input type="checkbox" name="es_specifications[]" value="<?php echo esc_attr($spec); ?>">
+                        <?php echo esc_html($spec); ?>
+                    </label>
+                <?php endforeach; ?>
+            </div>
+        </div>
+        <?php wp_nonce_field('es_submit_action', 'es_submit_nonce'); ?>
+        <div class="full">
+            <input type="submit" value="Submit Property">
+        </div>
+    </form>
+    <script>
+    document.querySelectorAll('form.iqr-dashboard-form').forEach(function (form) {
+        const typeSel = form.querySelector('select[name="es_type"]');
+        const catSel = form.querySelector('select[name="es_category"]');
+        const bedsWrap = form.querySelector('[data-field="bedrooms"]');
+        const bathsWrap = form.querySelector('[data-field="bathrooms"]');
+        const priceWrap = form.querySelector('[data-field="price"]');
+        const priceLabel = priceWrap ? priceWrap.querySelector('label') : null;
+
+        function updateFields() {
+            const typeVal = (typeSel?.value || '').trim().toLowerCase();
+            const catVal = (catSel?.value || '').trim().toLowerCase();
+            const showBBTypes = ['residential', 'apartment', 'villa'];
+            const showBedBath = showBBTypes.includes(typeVal);
+
+            if (bedsWrap) {
+                bedsWrap.style.display = showBedBath ? '' : 'none';
+                bedsWrap.querySelector('input').required = showBedBath;
+            }
+            if (bathsWrap) {
+                bathsWrap.style.display = showBedBath ? '' : 'none';
+                bathsWrap.querySelector('input').required = showBedBath;
+            }
+
+            if (priceLabel) priceLabel.textContent = (catVal === 'rent') ? 'Rent (INR) / month*' : 'Price (INR)*';
+        }
+        typeSel?.addEventListener('change', updateFields);
+        catSel?.addEventListener('change', updateFields);
+        updateFields();
+    });
+    </script>
+    <?php
+    return ob_get_clean();
+});
+
+function iqrtech_render_my_listings($show_actions = true)
+{
+    $user = wp_get_current_user();
+    $args = [
+        'post_type' => 'es_property',
+        'author' => $user->ID,
+        'posts_per_page' => 20,
+        'post_status' => ['publish', 'pending'],
+        'orderby' => 'date',
+        'order' => 'DESC',
+    ];
+
+    $query = new WP_Query($args);
+    if (!$query->have_posts()) {
+        echo '<p style="text-align:center; color:#777;">No listings yet.</p>';
+        return;
+    }
+
+    echo '<table class="iqrtech-table-listings"><thead><tr>';
+    echo '<th>Title</th><th>Status</th><th>Type</th><th>Category</th><th>Price</th><th>Area</th><th>Location</th>';
+    if ($show_actions)
+        echo '<th>Actions</th>';
+    echo '</tr></thead><tbody>';
+
+    foreach ($query->posts as $prop) {
+        $status = get_post_status($prop);
+        $title = get_the_title($prop);
+        $view_url = add_query_arg('property_id', $prop->ID, site_url('/property-details'));
+        $type = get_post_meta($prop->ID, 'es_field_type', true);
+        $cat = get_post_meta($prop->ID, 'es_field_category', true);
+        $price = get_post_meta($prop->ID, 'es_field_price', true);
+        $area = get_post_meta($prop->ID, 'es_field_area_sqft', true);
+        $loc = get_post_meta($prop->ID, 'es_field_address', true);
+
+        echo '<tr>';
+        echo '<td><a href="' . esc_url($view_url) . '" target="_blank">' . esc_html($title) . '</a></td>';
+        echo '<td>' . ($status === 'pending' ? '<span style="color:orange;">Pending</span>' : '<span style="color:green;">Published</span>') . '</td>';
+        echo '<td>' . esc_html($type) . '</td>';
+        echo '<td>' . esc_html($cat) . '</td>';
+        echo '<td>₹' . number_format_i18n((float) $price) . '</td>';
+        echo '<td>' . esc_html((float) $area) . ' sqft</td>';
+        echo '<td>' . esc_html(wp_trim_words($loc, 4)) . '</td>';
+
+        if ($show_actions) {
+            $edit_url = add_query_arg('edit_property', $prop->ID, esc_url_raw($_SERVER['REQUEST_URI']));
+            $delete_url = wp_nonce_url(add_query_arg('delete_property', $prop->ID), 'delete_property_' . $prop->ID);
+            $approve_url = wp_nonce_url(add_query_arg('approve_property', $prop->ID), 'approve_property_' . $prop->ID);
+
+            echo '<td><div style="display:flex;flex-wrap:wrap;gap:6px;">';
+            echo '<a href="' . esc_url($edit_url) . '" class="iqr-btn">Edit</a>';
+            echo '<a href="' . esc_url($delete_url) . '" class="iqr-btn iqr-btn-danger" onclick="return confirm(\'Delete this property?\')">Delete</a>';
+            if ($status === 'pending') {
+                echo '<a href="' . esc_url($approve_url) . '" class="iqr-btn iqr-btn-approve">Approve</a>';
+            }
+            echo '</div></td>';
+        }
+
+        echo '</tr>';
+    }
+    echo '</tbody></table>';
+
+    if ($show_actions && isset($_GET['edit_property'])) {
+        $pid = (int) $_GET['edit_property'];
+        $post = get_post($pid);
+        if ($post && (int) $post->post_author === (int) $user->ID) {
+            $types = ['Residential', 'Commercial', 'Apartment', 'Villa', 'Plot'];
+            $cats = ['Rent', 'Sell', 'Buy'];
+            $price = (float) get_post_meta($pid, 'es_field_price', true);
+            $area = (float) get_post_meta($pid, 'es_field_area_sqft', true);
+            $ppsq = (float) get_post_meta($pid, 'es_field_ppsqft', true);
+            $addr = get_post_meta($pid, 'es_field_address', true);
+            $type = get_post_meta($pid, 'es_field_type', true);
+            $cat = get_post_meta($pid, 'es_field_category', true);
+            $bed = get_post_meta($pid, 'es_field_bedrooms', true);
+            $bath = get_post_meta($pid, 'es_field_bathrooms', true); ?>
+            <h3>Edit Property</h3>
+            <form method="post" enctype="multipart/form-data" class="iqrtech-form-2col" style="margin-top:18px;">
+                <div>
+                    <label>Title*</label>
+                    <input type="text" name="es_title" value="<?php echo esc_attr($post->post_title); ?>" required>
+                </div>
+                <div class="full" data-field="price">
+                    <label><?php echo (strtolower($cat) === 'rent') ? 'Rent (INR) / month*' : 'Price (INR)*'; ?></label>
+                    <input type="number" name="es_price" value="<?php echo esc_attr($price); ?>" min="0" step="1" required>
+                    <div class="iqr-hint" style="<?php echo (strtolower($cat) === 'rent') ? '' : 'display:none;'; ?>">If Rent, it
+                        will
+                        be treated as monthly rent.</div>
+                </div>
+                <div>
+                    <label>Type*</label>
+                    <select name="es_type" required>
+                        <option value="">Select Type</option>
+                        <?php foreach ($types as $t): ?>
+                            <option value="<?php echo esc_attr($t); ?>" <?php selected($type, $t); ?>><?php echo esc_html($t); ?>
+                            </option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <div>
+                    <label>Category*</label>
+                    <select name="es_category" required>
+                        <option value="">Select Category</option>
+                        <?php foreach ($cats as $c): ?>
+                            <option value="<?php echo esc_attr($c); ?>" <?php selected($cat, $c); ?>><?php echo esc_html($c); ?>
+                            </option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <div data-field="bedrooms"
+                    style="<?php echo in_array(strtolower($type), ['residential', 'apartment', 'villa']) ? '' : 'display:none;'; ?>">
+                    <label>Bedrooms*</label>
+                    <input type="number" name="es_bedrooms" value="<?php echo esc_attr($bed); ?>" min="0">
+                </div>
+                <div data-field="bathrooms"
+                    style="<?php echo in_array(strtolower($type), ['residential', 'apartment', 'villa']) ? '' : 'display:none;'; ?>">
+                    <label>Bathrooms*</label>
+                    <input type="number" name="es_bathrooms" value="<?php echo esc_attr($bath); ?>" min="0">
+                </div>
+                <div>
+                    <label>Area (sq ft)*</label>
+                    <input type="number" name="es_area_sqft" value="<?php echo esc_attr($area); ?>" min="0" step="1" required>
+                </div>
+                <div>
+                    <label>Price per sq ft</label>
+                    <input type="number" name="es_ppsqft" value="<?php echo esc_attr($ppsq); ?>" min="0" step="1">
+                    <div class="iqr-hint">If blank, it will be auto-calculated from Price / Area.</div>
+                </div>
+                <div class="full">
+                    <label>Address*</label>
+                    <input type="text" name="es_address" value="<?php echo esc_attr($addr); ?>" required>
+                </div>
+                <div class="full">
+                    <label>Description</label>
+                    <textarea name="es_desc" rows="4"><?php echo esc_textarea($post->post_content); ?></textarea>
+                </div>
+                <div class="full">
+                    <label>Image</label>
+                    <input type="file" name="es_image" accept="image/*">
+                </div>
+                <?php wp_nonce_field('es_edit_action', 'es_edit_nonce'); ?>
+                <input type="hidden" name="es_edit_id" value="<?php echo esc_attr($pid); ?>">
+                <div class="full">
+                    <input type="submit" value="Update Property">
+                </div>
+            </form>
+            <?php
+        }
+    }
+}
+
+
+add_action('init', function () {
+    if (!is_user_logged_in())
+        return;
+    $user = wp_get_current_user();
+
+    if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['es_edit_nonce']) && wp_verify_nonce($_POST['es_edit_nonce'], 'es_edit_action')) {
+        $pid = (int) ($_POST['es_edit_id'] ?? 0);
+        $post = get_post($pid);
+        if ($post && (int) $post->post_author === (int) $user->ID) {
+            $title = sanitize_text_field($_POST['es_title'] ?? '');
+            $desc = wp_kses_post($_POST['es_desc'] ?? '');
+            $price = (float) ($_POST['es_price'] ?? 0);
+            $addr = sanitize_text_field($_POST['es_address'] ?? '');
+            $type = sanitize_text_field($_POST['es_type'] ?? '');
+            $cat = sanitize_text_field($_POST['es_category'] ?? '');
+            $bed = ($_POST['es_bedrooms'] !== '' ? (int) $_POST['es_bedrooms'] : '');
+            $bath = ($_POST['es_bathrooms'] !== '' ? (int) $_POST['es_bathrooms'] : '');
+            $area = (float) ($_POST['es_area_sqft'] ?? 0);
+            $ppsq = (float) ($_POST['es_ppsqft'] ?? 0);
+            if ($ppsq <= 0 && $area > 0 && $price > 0)
+                $ppsq = round($price / $area, 2);
+
+            wp_update_post(['ID' => $pid, 'post_title' => $title, 'post_content' => $desc, 'post_status' => 'pending']);
+            update_post_meta($pid, 'es_field_price', $price);
+            update_post_meta($pid, 'es_field_address', $addr);
+            update_post_meta($pid, 'es_field_type', $type);
+            update_post_meta($pid, 'es_field_category', $cat);
+            update_post_meta($pid, 'es_field_bedrooms', $bed);
+            update_post_meta($pid, 'es_field_bathrooms', $bath);
+            update_post_meta($pid, 'es_field_area_sqft', $area);
+            update_post_meta($pid, 'es_field_ppsqft', $ppsq);
+            update_post_meta($pid, 'es_field_floor', sanitize_text_field($_POST['es_floor'] ?? ''));
+            update_post_meta($pid, 'es_field_facing', sanitize_text_field($_POST['es_facing'] ?? ''));
+            update_post_meta($pid, 'es_field_maintenance', sanitize_text_field($_POST['es_maintenance'] ?? ''));
+            update_post_meta($pid, 'es_field_possession', sanitize_text_field($_POST['es_possession'] ?? ''));
+            update_post_meta($pid, 'es_field_specifications', array_map('sanitize_text_field', $_POST['es_specifications'] ?? []));
+            update_post_meta($pid, 'es_field_amenities', array_map('sanitize_text_field', $_POST['es_amenities'] ?? []));
+
+            if (!empty($_FILES['es_image']['name'])) {
+                require_once ABSPATH . 'wp-admin/includes/file.php';
+                $upload = wp_handle_upload($_FILES['es_image'], ['test_form' => false]);
+                if (!isset($upload['error']) && isset($upload['file'])) {
+                    $filetype = wp_check_filetype($upload['file'], null);
+                    $attach_id = wp_insert_attachment([
+                        'post_mime_type' => $filetype['type'],
+                        'post_title' => sanitize_file_name($_FILES['es_image']['name']),
+                        'post_content' => '',
+                        'post_status' => 'inherit'
+                    ], $upload['file'], $pid);
+                    require_once ABSPATH . 'wp-admin/includes/image.php';
+                    $attach_data = wp_generate_attachment_metadata($attach_id, $upload['file']);
+                    wp_update_attachment_metadata($attach_id, $attach_data);
+                    set_post_thumbnail($pid, $attach_id);
+                }
+            }
+            wp_safe_redirect(remove_query_arg('edit_property'));
+            exit;
+        }
+    }
+
+   
+    if (isset($_GET['delete_property'], $_GET['_wpnonce']) && wp_verify_nonce($_GET['_wpnonce'], 'delete_property_' . (int) $_GET['delete_property'])) {
+        $pid = (int) $_GET['delete_property'];
+        $post = get_post($pid);
+        if ($post && (int) $post->post_author === (int) $user->ID) {
+            wp_trash_post($pid);
+            wp_safe_redirect(remove_query_arg('delete_property'));
+            exit;
+        }
+    }
+
+    
+    if (isset($_GET['approve_property'], $_GET['_wpnonce']) && wp_verify_nonce($_GET['_wpnonce'], 'approve_property_' . (int) $_GET['approve_property'])) {
+        $pid = (int) $_GET['approve_property'];
+        $post = get_post($pid);
+        if ($post && (int) $post->post_author === (int) $user->ID && $post->post_status === 'pending') {
+            wp_update_post(['ID' => $pid, 'post_status' => 'publish']);
+            $admin_email = get_option('admin_email');
+            $title = get_the_title($pid);
+            iqrtech_send_html_mail($admin_email, "Property Approved by User", "<p>User <b>" . esc_html($user->display_name) . "</b> approved their property: <b>" . esc_html($title) . "</b>.</p>");
+            wp_safe_redirect(remove_query_arg('approve_property'));
+            exit;
+        }
+    }
+});
+
+
+add_shortcode('property_search', function () {
+    $types = ['Residential', 'Commercial', 'Apartment', 'Villa', 'Plot'];
+
+    // Read filters
+    $deal = isset($_GET['deal']) ? sanitize_text_field($_GET['deal']) : 'buy'; // buy | rent | sell
+    $type = isset($_GET['type']) ? sanitize_text_field($_GET['type']) : '';
+    $location = isset($_GET['location']) ? sanitize_text_field($_GET['location']) : '';
+    $keyword = isset($_GET['keyword']) ? sanitize_text_field($_GET['keyword']) : '';
+    $min_price = isset($_GET['min_price']) && $_GET['min_price'] !== '' ? (float) $_GET['min_price'] : '';
+    $max_price = isset($_GET['max_price']) && $_GET['max_price'] !== '' ? (float) $_GET['max_price'] : '';
+    $min_area = isset($_GET['min_area']) && $_GET['min_area'] !== '' ? (float) $_GET['min_area'] : '';
+    $max_area = isset($_GET['max_area']) && $_GET['max_area'] !== '' ? (float) $_GET['max_area'] : '';
+
+  
+    $category_for_meta = ($deal === 'rent') ? 'Rent' : (($deal === 'buy') ? 'Buy' : 'Sell');
+
+    ob_start(); ?>
+    <form method="get" class="iqrtech-search-99">
+        <div class="iqrtech-search-tabs">
+            <?php
+            $tabs = ['buy' => 'Buy', 'rent' => 'Rent', 'sell' => 'Sell'];
+            foreach ($tabs as $key => $label) {
+                $active = ($deal === $key) ? 'active' : '';
+                echo '<button class="iqrtech-search-tab ' . esc_attr($active) . '" data-val="' . esc_attr($key) . '">' . esc_html($label) . '</button>';
+            }
+            ?>
+        </div>
+        <input type="hidden" name="deal" value="<?php echo esc_attr($deal); ?>">
+        <input type="hidden" name="category" value="<?php echo esc_attr($category_for_meta); ?>">
+
+        <div class="iqrtech-search-row">
+            <input type="text" name="keyword" placeholder="Keyword" value="<?php echo esc_attr($keyword); ?>">
+            <select name="type">
+                <option value="">All Types</option>
+                <?php foreach ($types as $t): ?>
+                    <option value="<?php echo esc_attr($t); ?>" <?php selected($type, $t); ?>><?php echo esc_html($t); ?>
+                    </option>
+                <?php endforeach; ?>
+            </select>
+            <input type="text" name="location" placeholder="Location" value="<?php echo esc_attr($location); ?>">
+            <input type="number" name="min_price" placeholder="Min Price" value="<?php echo esc_attr($min_price); ?>">
+            <input type="number" name="max_price" placeholder="Max Price" value="<?php echo esc_attr($max_price); ?>">
+            <input type="number" name="min_area" placeholder="Min Area (sq ft)" value="<?php echo esc_attr($min_area); ?>">
+            <input type="number" name="max_area" placeholder="Max Area (sq ft)" value="<?php echo esc_attr($max_area); ?>">
+        </div>
+        <div class="iqrtech-search-actions">
+            <button type="submit" class="iqrtech-search-btn">Search</button>
+        </div>
+        <div class="iqr-hint">Tip: Use tabs for Buy/Rent/Sell. Location matches address field.</div>
+    </form>
+    <?php
+
+    
+    $meta_query = ['relation' => 'AND'];
+    if ($type)
+        $meta_query[] = ['key' => 'es_field_type', 'value' => $type, 'compare' => '='];
+    if ($category_for_meta)
+        $meta_query[] = ['key' => 'es_field_category', 'value' => $category_for_meta, 'compare' => '='];
+    if ($min_price !== '')
+        $meta_query[] = ['key' => 'es_field_price', 'value' => $min_price, 'type' => 'NUMERIC', 'compare' => '>='];
+    if ($max_price !== '')
+        $meta_query[] = ['key' => 'es_field_price', 'value' => $max_price, 'type' => 'NUMERIC', 'compare' => '<='];
+    if ($min_area !== '')
+        $meta_query[] = ['key' => 'es_field_area_sqft', 'value' => $min_area, 'type' => 'NUMERIC', 'compare' => '>='];
+    if ($max_area !== '')
+        $meta_query[] = ['key' => 'es_field_area_sqft', 'value' => $max_area, 'type' => 'NUMERIC', 'compare' => '<='];
+    if ($location)
+        $meta_query[] = ['key' => 'es_field_address', 'value' => $location, 'compare' => 'LIKE'];
+
+    $args = [
+        'post_type' => 'es_property',
+        'posts_per_page' => 12,
+        'post_status' => 'publish',
+        's' => $keyword,
+        'meta_query' => $meta_query,
+    ];
+    $query = new WP_Query($args);
+
+    if ($query->have_posts()) {
+        echo '<div class="iqrtech-grid" style="margin-top:18px;">';
+        foreach ($query->posts as $property) {
+            $type = get_post_meta($property->ID, 'es_field_type', true);
+            $category = get_post_meta($property->ID, 'es_field_category', true);
+            $bedrooms = get_post_meta($property->ID, 'es_field_bedrooms', true);
+            $bathrooms = get_post_meta($property->ID, 'es_field_bathrooms', true);
+            $price = (float) get_post_meta($property->ID, 'es_field_price', true);
+            $area = (float) get_post_meta($property->ID, 'es_field_area_sqft', true);
+            $ppsqft = (float) get_post_meta($property->ID, 'es_field_ppsqft', true);
+            if ($ppsqft <= 0 && $area > 0 && $price > 0)
+                $ppsqft = round($price / $area, 2); ?>
+            <div class="iqrtech-grid-card">
+                <?php if (has_post_thumbnail($property)): ?>
+                    <?php echo get_the_post_thumbnail($property, 'medium_large'); ?>
+                <?php else: ?>
+                    <img src="https://via.placeholder.com/400x160?text=No+Image" alt="">
+                <?php endif; ?>
+                <div class="info">
+                    <h4><?php echo esc_html(get_the_title($property)); ?></h4>
+                    <div style="color:#007c91;font-weight:700;">
+                        ₹<?php echo number_format_i18n($price); ?><?php echo ($category === 'Rent') ? ' / month' : ''; ?>
+                    </div>
+                    <div style="color:#007c91;font-size:0.95em;">
+                        <?php echo esc_html($type); ?>             <?php echo $category ? ' | ' . esc_html($category) : ''; ?>
+                    </div>
+                    <div style="color:#666;">
+                        <?php echo esc_html(wp_trim_words(get_post_meta($property->ID, 'es_field_address', true), 6)); ?>
+                    </div>
+                    <div style="color:#666;font-size:0.95em;">
+                        <?php if (in_array(strtolower($type), ['residential', 'apartment', 'villa'], true)): ?>
+                            <?php echo esc_html($bedrooms); ?> Bed, <?php echo esc_html($bathrooms); ?> Bath ·
+                        <?php endif; ?>
+                        <?php echo esc_html(number_format_i18n($area)); ?> sq ft ·
+                        ₹<?php echo esc_html(number_format_i18n($ppsqft)); ?>/sq ft
+                    </div>
+                    <a href="<?php echo esc_url(add_query_arg('property_id', $property->ID, site_url('/property-details'))); ?>"
+                        style="display:inline-block;margin-top:8px;background:#007c91;color:#fff;padding:6px 16px;border-radius:6px;text-decoration:none;">View</a>
+                </div>
+            </div>
+            <?php
+        }
+        echo '</div>';
+    } else {
+        echo '<p style="color:#666;font-style:italic;text-align:center;padding:20px;">No properties found.</p>';
+    }
+    return ob_get_clean();
+});
+add_shortcode('iq_greps_search', function ($atts) {
+    $results_url = site_url('/property-results/'); 
+
+    $types = ['Residential', 'Commercial', 'Apartment', 'Villa', 'Plot'];
+    $categories = ['Rent', 'Sell', 'Buy'];
+    $cities = ['Chennai', 'Bangalore', 'Hyderabad', 'Mumbai', 'Delhi', 'Kolkata', 'Pune', 'Ahmedabad'];
+
+    ob_start();
+    ?>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" />
+    <style>
+    .pw-search-bar-wrap {
+        width: 100%;
+        max-width: 1100px;
+        margin: 32px auto 32px auto;
+        background: #fff;
+        border-radius: 48px;
+        box-shadow: 0 4px 24px rgba(10,37,64,0.10);
+        padding: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        position: relative;
+    }
+    .pw-search-bar-form {
+        width: 100%;
+        display: flex;
+        align-items: center;
+        gap: 0;
+        padding: 0 12px;
+    }
+    .pw-search-field {
+        display: flex;
+        align-items: center;
+        background: none;
+        border: none;
+        padding: 0 0 0 18px;
+        flex: 1;
+        min-width: 0;
+        position: relative;
+    }
+    .pw-search-field input,
+    .pw-search-field select {
+        border: none;
+        background: none;
+        font-size: 1.08rem;
+        padding: 18px 8px 18px 36px;
+        outline: none;
+        width: 100%;
+        color: #222;
+        font-weight: 500;
+    }
+    .pw-search-field input::placeholder {
+        color: #888;
+        font-weight: 400;
+    }
+    .pw-search-icon {
+        position: absolute;
+        left: 8px;
+        top: 50%;
+        transform: translateY(-50%);
+        color: #00b9c9;
+        font-size: 1.2em;
+        pointer-events: none;
+    }
+    .pw-search-divider {
+        width: 1px;
+        height: 36px;
+        background: #e3fcfc;
+        margin: 0 8px;
+    }
+    .pw-search-btn {
+        background: linear-gradient(90deg, #00b9c9 0%, #0a2540 100%);
+        color: #fff;
+        border: none;
+        border-radius: 32px;
+        padding: 16px 36px;
+        font-size: 1.1rem;
+        font-weight: 700;
+        margin-left: 12px;
+        cursor: pointer;
+        transition: background .2s;
+        box-shadow: 0 2px 8px rgba(0, 124, 145, .09);
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
+    .pw-search-btn:hover {
+        background: linear-gradient(90deg, #0a2540 0%, #00b9c9 100%);
+    }
+    .pw-search-suggest-list {
+        position: absolute;
+        left: 0; right: 0; top: 100%; z-index: 99;
+        background: #fff;
+        border-radius: 0 0 18px 18px;
+        box-shadow: 0 4px 24px rgba(10,37,64,0.10);
+        max-height: 260px;
+        overflow-y: auto;
+        border: 1px solid #e3fcfc;
+        border-top: none;
+        margin-top: -2px;
+        display: none;
+    }
+    .pw-search-suggest-list li {
+        padding: 12px 18px;
+        cursor: pointer;
+        border-bottom: 1px solid #f0f0f0;
+        color: #007c91;
+        font-size: 1.05em;
+    }
+    .pw-search-suggest-list li:last-child { border-bottom: none; }
+    .pw-search-suggest-list li:hover { background: #e3fcfc; color: #00b9c9; }
+    @media (max-width: 900px) {
+        .pw-search-bar-wrap { border-radius: 24px; }
+        .pw-search-bar-form { flex-direction: column; gap: 0; padding: 0 4px;}
+        .pw-search-field, .pw-search-btn { width: 100%; }
+        .pw-search-btn { margin: 12px 0 0 0; }
+        .pw-search-divider { display: none; }
+    }
+    </style>
+    <form class="pw-search-bar-wrap" method="get" action="<?php echo esc_url($results_url); ?>" autocomplete="off">
+        <div class="pw-search-bar-form" style="position:relative;">
+            <div class="pw-search-field" style="flex:2; min-width:120px; position:relative;">
+                <span class="pw-search-icon"><i class="fa fa-search"></i></span>
+                <input type="text" name="keyword" id="iqgreps-search-keyword" placeholder="Search by locality, project, builder..." autocomplete="off">
+                <ul class="pw-search-suggest-list" id="iqgreps-suggest-list"></ul>
+            </div>
+            <div class="pw-search-divider"></div>
+            <div class="pw-search-field" style="flex:1.2; min-width:100px;">
+                <span class="pw-search-icon"><i class="fa fa-map-marker-alt"></i></span>
+                <select name="city" id="iqgreps-search-city">
+                    <option value="">City</option>
+                    <?php foreach ($cities as $c): ?>
+                        <option value="<?php echo esc_attr($c); ?>"><?php echo esc_html($c); ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <div class="pw-search-divider"></div>
+            <div class="pw-search-field" style="flex:1.1; min-width:100px;">
+                <span class="pw-search-icon"><i class="fa fa-home"></i></span>
+                <select name="type" id="iqgreps-search-type">
+                    <option value="">Type</option>
+                    <?php foreach ($types as $t): ?>
+                        <option value="<?php echo esc_attr($t); ?>"><?php echo esc_html($t); ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <div class="pw-search-divider"></div>
+            <div class="pw-search-field" style="flex:1.1; min-width:100px;">
+                <span class="pw-search-icon"><i class="fa fa-tag"></i></span>
+                <select name="category" id="iqgreps-search-category">
+                    <option value="">Category</option>
+                    <?php foreach ($categories as $cat): ?>
+                        <option value="<?php echo esc_attr($cat); ?>"><?php echo esc_html($cat); ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <div class="pw-search-divider"></div>
+            <div class="pw-search-field" style="flex:1; min-width:100px;">
+                <span class="pw-search-icon"><i class="fa fa-rupee-sign"></i></span>
+                <input type="number" name="min_price" placeholder="Min Price">
+            </div>
+            <div class="pw-search-field" style="flex:1; min-width:100px;">
+                <span class="pw-search-icon"><i class="fa fa-rupee-sign"></i></span>
+                <input type="number" name="max_price" placeholder="Max Price">
+            </div>
+            <button class="pw-search-btn" type="submit"><i class="fa fa-search"></i> Search</button>
+        </div>
+    </form>
+    <script>
+    (function(){
+        var input = document.getElementById('iqgreps-search-keyword');
+        var suggest = document.getElementById('iqgreps-suggest-list');
+        var category = document.getElementById('iqgreps-search-category');
+        var type = document.getElementById('iqgreps-search-type');
+        var timer = null;
+        input.addEventListener('input', function(){
+            var val = input.value.trim();
+            if (val.length < 2) { suggest.style.display = 'none'; return; }
+            clearTimeout(timer);
+            timer = setTimeout(function(){
+                var params = new URLSearchParams({
+                    action: 'iqgreps_property_suggest',
+                    term: val,
+                    category: category.value,
+                    type: type.value
+                });
+                fetch('<?php echo admin_url('admin-ajax.php'); ?>?' + params)
+                .then(r=>r.json())
+                .then(function(data){
+                    suggest.innerHTML = '';
+                    if (data.length) {
+                        data.forEach(function(item){
+                            var li = document.createElement('li');
+                            li.textContent = item.label;
+                            li.setAttribute('data-url', item.url);
+                            suggest.appendChild(li);
+                        });
+                        suggest.style.display = 'block';
+                    } else {
+                        suggest.style.display = 'none';
+                    }
+                });
+            }, 250);
+        });
+        suggest.addEventListener('mousedown', function(e){
+            if (e.target.tagName === 'LI') {
+                window.location = e.target.getAttribute('data-url');
+            }
+        });
+        document.addEventListener('click', function(e){
+            if (!suggest.contains(e.target) && e.target !== input) {
+                suggest.style.display = 'none';
+            }
+        });
+    })();
+    </script>
+    <?php
+    return ob_get_clean();
+});
+
+add_shortcode('iqgreps_advanced_search', function ($atts) {
+    $atts = shortcode_atts(['count' => 12], $atts);
+
+  
+    $keyword = isset($_GET['keyword']) ? sanitize_text_field($_GET['keyword']) : '';
+    $city = isset($_GET['city']) ? sanitize_text_field($_GET['city']) : '';
+    $type = isset($_GET['type']) ? sanitize_text_field($_GET['type']) : '';
+    $category = isset($_GET['category']) ? sanitize_text_field($_GET['category']) : '';
+    $min_price = isset($_GET['min_price']) ? (float) $_GET['min_price'] : '';
+    $max_price = isset($_GET['max_price']) ? (float) $_GET['max_price'] : '';
+    $min_area = isset($_GET['min_area']) ? (float) $_GET['min_area'] : '';
+    $max_area = isset($_GET['max_area']) ? (float) $_GET['max_area'] : '';
+    $bedrooms = isset($_GET['bedrooms']) ? (int) $_GET['bedrooms'] : '';
+    $bathrooms = isset($_GET['bathrooms']) ? (int) $_GET['bathrooms'] : '';
+
+    // For dropdowns
+    $types = ['Residential', 'Commercial', 'Apartment', 'Villa', 'Plot'];
+    $categories = ['Rent', 'Sell', 'Buy'];
+    $cities = ['Chennai', 'Bangalore', 'Hyderabad', 'Mumbai', 'Delhi', 'Kolkata', 'Pune', 'Ahmedabad'];
+
+    // Build meta_query
+    $meta_query = ['relation' => 'AND'];
+    if ($category) $meta_query[] = [
+        'key' => 'es_field_category',
+        'value' => $category,
+        'compare' => 'LIKE'
+    ];
+    if ($type) $meta_query[] = ['key' => 'es_field_type', 'value' => $type, 'compare' => '='];
+    if ($city) $meta_query[] = ['key' => 'es_field_address', 'value' => $city, 'compare' => 'LIKE'];
+    if ($min_price !== '') $meta_query[] = ['key' => 'es_field_price', 'value' => $min_price, 'type' => 'NUMERIC', 'compare' => '>='];
+    if ($max_price !== '') $meta_query[] = ['key' => 'es_field_price', 'value' => $max_price, 'type' => 'NUMERIC', 'compare' => '<='];
+    if ($min_area !== '') $meta_query[] = ['key' => 'es_field_area_sqft', 'value' => $min_area, 'type' => 'NUMERIC', 'compare' => '>='];
+    if ($max_area !== '') $meta_query[] = ['key' => 'es_field_area_sqft', 'value' => $max_area, 'type' => 'NUMERIC', 'compare' => '<='];
+    if ($bedrooms !== '') $meta_query[] = ['key' => 'es_field_bedrooms', 'value' => $bedrooms, 'type' => 'NUMERIC', 'compare' => '>='];
+    if ($bathrooms !== '') $meta_query[] = ['key' => 'es_field_bathrooms', 'value' => $bathrooms, 'type' => 'NUMERIC', 'compare' => '>='];
+
+    $args = [
+        'post_type' => 'es_property',
+        'posts_per_page' => (int) $atts['count'],
+        'post_status' => 'publish',
+        'orderby' => 'date',
+        'order' => 'DESC',
+        's' => $keyword,
+        'meta_query' => $meta_query,
+    ];
+    $query = new WP_Query($args);
+
+    ob_start();
+    ?>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" />
+    <style>
+    .pw-adv-wrap {
+        display: flex;
+        gap: 32px;
+        width: 100vw;
+        max-width: 100vw;
+        margin: 0;
+        padding: 0;
+        background: #f7fafd;
+        min-height: 100vh;
+    }
+    .pw-adv-sidebar {
+        width: 340px;
+        background: #fff;
+        border-radius: 18px;
+        box-shadow: 0 2px 12px rgba(0,0,0,0.04);
+        padding: 32px 18px;
+        margin: 32px 0 32px 32px;
+        min-width: 220px;
+        max-width: 95vw;
+        flex-shrink: 0;
+        height: fit-content;
+        position: sticky;
+        top: 32px;
+    }
+    .pw-adv-sidebar h3 {
+        color: #00b9c9;
+        font-size: 1.2rem;
+        font-weight: 800;
+        margin-bottom: 18px;
+    }
+    .pw-adv-sidebar label {
+        font-weight: 600;
+        color: #007c91;
+        margin-bottom: 4px;
+        display: block;
+    }
+    .pw-adv-sidebar input,
+    .pw-adv-sidebar select {
+        width: 100%;
+        padding: 10px 12px;
+        border: 1.5px solid #bfe6ee;
+        border-radius: 8px;
+        margin-bottom: 14px;
+        font-size: 1rem;
+        background: #f7fafc;
+    }
+    .pw-adv-sidebar .iqr-btn {
+        width: 100%;
+        margin-top: 10px;
+        background: #00b9c9;
+        color: #fff;
+        font-weight: 700;
+        border: none;
+        padding: 14px 0;
+        border-radius: 8px;
+        cursor: pointer;
+        font-size: 1.1rem;
+        transition: .2s;
+    }
+    .pw-adv-main {
+        flex: 1;
+        padding: 32px 32px 32px 0;
+        min-width: 0;
+    }
+    .pw-adv-count {
+        color: #00b9c9;
+        font-weight: 700;
+        font-size: 1.1rem;
+        margin-bottom: 18px;
+    }
+    .iqrtech-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+        gap: 28px;
+        width: 100%;
+    }
+    .iqrtech-grid-card {
+        background: #fff;
+        border-radius: 14px;
+        box-shadow: 0 2px 8px rgba(0, 124, 145, .09);
+        padding: 0 0 18px;
+        transition: box-shadow .2s;
+        border: 1.5px solid #e3fcfc;
+    }
+    .iqrtech-grid-card:hover {
+        box-shadow: 0 8px 32px rgba(0, 124, 145, .13);
+        border-color: #00b9c9;
+    }
+    .iqrtech-grid-card img {
+        width: 100%;
+        height: 180px;
+        object-fit: cover;
+        border-radius: 14px 14px 0 0;
+    }
+    .iqrtech-grid-card .info {
+        padding: 14px 16px;
+    }
+    .iqrtech-grid-card h4 {
+        margin: 0 0 8px;
+        font-size: 1.1rem;
+        font-weight: 800;
+        color: #007c91;
+    }
+    .iqrtech-grid-card .meta {
+        color: #007c91;
+        font-size: 0.98em;
+        margin-bottom: 4px;
+    }
+    .iqrtech-grid-card .address {
+        color: #666;
+        font-size: 0.97em;
+        margin-bottom: 4px;
+    }
+    .iqrtech-grid-card .features {
+        color: #666;
+        font-size: 0.97em;
+        margin-bottom: 4px;
+    }
+    .iqrtech-grid-card .price {
+        color: #00b9c9;
+        font-weight: 700;
+        font-size: 1.1em;
+        margin-bottom: 4px;
+    }
+    .iqrtech-grid-card .view-btn {
+        display: inline-block;
+        margin-top: 8px;
+        background: #007c91;
+        color: #fff;
+        padding: 8px 18px;
+        border-radius: 8px;
+        text-decoration: none;
+        font-weight: 700;
+        font-size: 1em;
+        transition: background .2s;
+    }
+    .iqrtech-grid-card .view-btn:hover { background: #00b9c9; }
+    @media (max-width: 1100px) {
+        .pw-adv-wrap { flex-direction: column; gap: 0; }
+        .pw-adv-sidebar { width: 100%; margin: 24px 0 0 0; border-radius: 0; position: static; }
+        .pw-adv-main { padding: 24px 0 0 0; }
+    }
+    @media (max-width: 700px) {
+        .pw-adv-sidebar, .pw-adv-main { padding: 10px 2px; }
+        .iqrtech-grid { gap: 12px; }
+    }
+    </style>
+    <div class="pw-adv-wrap">
+        <aside class="pw-adv-sidebar">
+            <h3><i class="fa fa-filter"></i> Advanced Filter</h3>
+            <form method="get" autocomplete="off">
+                <label><i class="fa fa-search"></i> Keyword</label>
+                <input type="text" name="keyword" placeholder="Locality, project, builder..." value="<?php echo esc_attr($keyword); ?>">
+                <label><i class="fa fa-map-marker-alt"></i> City</label>
+                <select name="city">
+                    <option value="">All Cities</option>
+                    <?php foreach ($cities as $c): ?>
+                        <option value="<?php echo esc_attr($c); ?>" <?php selected($city, $c); ?>><?php echo esc_html($c); ?></option>
+                    <?php endforeach; ?>
+                </select>
+                <label><i class="fa fa-home"></i> Type</label>
+                <select name="type">
+                    <option value="">All Types</option>
+                    <?php foreach ($types as $t): ?>
+                        <option value="<?php echo esc_attr($t); ?>" <?php selected($type, $t); ?>><?php echo esc_html($t); ?></option>
+                    <?php endforeach; ?>
+                </select>
+                <label><i class="fa fa-tag"></i> Category</label>
+                <select name="category">
+                    <option value="">All</option>
+                    <?php foreach ($categories as $cat): ?>
+                        <option value="<?php echo esc_attr($cat); ?>" <?php selected($category, $cat); ?>><?php echo esc_html($cat); ?></option>
+                    <?php endforeach; ?>
+                </select>
+                <label><i class="fa fa-rupee-sign"></i> Min Price</label>
+                <input type="number" name="min_price" placeholder="Min Price" value="<?php echo esc_attr($min_price); ?>">
+                <label><i class="fa fa-rupee-sign"></i> Max Price</label>
+                <input type="number" name="max_price" placeholder="Max Price" value="<?php echo esc_attr($max_price); ?>">
+                <label><i class="fa fa-ruler-combined"></i> Min Area (sq ft)</label>
+                <input type="number" name="min_area" placeholder="Min Area" value="<?php echo esc_attr($min_area); ?>">
+                <label><i class="fa fa-ruler-combined"></i> Max Area (sq ft)</label>
+                <input type="number" name="max_area" placeholder="Max Area" value="<?php echo esc_attr($max_area); ?>">
+                <label><i class="fa fa-bed"></i> Bedrooms (min)</label>
+                <input type="number" name="bedrooms" placeholder="Bedrooms" value="<?php echo esc_attr($bedrooms); ?>">
+                <label><i class="fa fa-bath"></i> Bathrooms (min)</label>
+                <input type="number" name="bathrooms" placeholder="Bathrooms" value="<?php echo esc_attr($bathrooms); ?>">
+                <button type="submit" class="iqr-btn"><i class="fa fa-search"></i> Search</button>
+            </form>
+        </aside>
+        <main class="pw-adv-main">
+            <div class="pw-adv-count">
+                <?php echo intval($query->found_posts); ?> property<?php echo $query->found_posts == 1 ? '' : 'ies'; ?> found
+            </div>
+            <?php
+            if ($query->have_posts()) {
+                echo '<div class="iqrtech-grid">';
+                foreach ($query->posts as $property) {
+                    $type = get_post_meta($property->ID, 'es_field_type', true);
+                    $category = get_post_meta($property->ID, 'es_field_category', true);
+                    $bedrooms = get_post_meta($property->ID, 'es_field_bedrooms', true);
+                    $bathrooms = get_post_meta($property->ID, 'es_field_bathrooms', true);
+                    $price = (float) get_post_meta($property->ID, 'es_field_price', true);
+                    $area = (float) get_post_meta($property->ID, 'es_field_area_sqft', true);
+                    $ppsqft = (float) get_post_meta($property->ID, 'es_field_ppsqft', true);
+                    if ($ppsqft <= 0 && $area > 0 && $price > 0)
+                        $ppsqft = round($price / $area, 2);
+                    ?>
+                    <div class="iqrtech-grid-card">
+                        <?php if (has_post_thumbnail($property)): ?>
+                            <?php echo get_the_post_thumbnail($property, 'medium_large'); ?>
+                        <?php else: ?>
+                            <img src="https://via.placeholder.com/400x180?text=No+Image" alt="">
+                        <?php endif; ?>
+                        <div class="info">
+                            <h4><?php echo esc_html(get_the_title($property)); ?></h4>
+                            <div class="price">
+                                ₹<?php echo number_format_i18n($price); ?><?php echo ($category === 'Rent') ? ' / month' : ''; ?>
+                            </div>
+                            <div class="meta">
+                                <?php echo esc_html($type); ?><?php echo $category ? ' | ' . esc_html($category) : ''; ?>
+                            </div>
+                            <div class="address">
+                                <i class="fa fa-map-marker-alt"></i>
+                                <?php echo esc_html(wp_trim_words(get_post_meta($property->ID, 'es_field_address', true), 6)); ?>
+                            </div>
+                            <div class="features">
+                                <?php if (in_array(strtolower($type), ['residential', 'apartment', 'villa'], true)): ?>
+                                    <i class="fa fa-bed"></i> <?php echo esc_html($bedrooms); ?> Bed,
+                                    <i class="fa fa-bath"></i> <?php echo esc_html($bathrooms); ?> Bath ·
+                                <?php endif; ?>
+                                <i class="fa fa-ruler-combined"></i> <?php echo esc_html(number_format_i18n($area)); ?> sq ft ·
+                                <i class="fa fa-rupee-sign"></i> <?php echo esc_html(number_format_i18n($ppsqft)); ?>/sq ft
+                            </div>
+                            <a href="<?php echo esc_url(add_query_arg('property_id', $property->ID, site_url('/property-details'))); ?>"
+                                class="view-btn">View Details</a>
+                        </div>
+                    </div>
+                    <?php
+                }
+                echo '</div>';
+            } else {
+                echo '<p style="color:#666;font-style:italic;text-align:center;padding:20px;">No properties found.</p>';
+            }
+            ?>
+        </main>
+    </div>
+    <?php
+    return ob_get_clean();
+});
+
+add_shortcode('iqgreps_property_grid', function ($atts) {
+    $atts = shortcode_atts(['count' => 12], $atts);
+
+    $args = [
+        'post_type' => 'es_property',
+        'posts_per_page' => (int) $atts['count'],
+        'post_status' => 'publish',
+        'orderby' => 'date',
+        'order' => 'DESC',
+    ];
+    $query = new WP_Query($args);
+
+    ob_start();
+    ?>
+    <style>
+    .iqrtech-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+        gap: 28px;
+        width: 100%;
+        margin: 32px auto;
+        max-width: 1200px;
+    }
+    .iqrtech-grid-card {
+        background: #fff;
+        border-radius: 14px;
+        box-shadow: 0 2px 8px rgba(0, 124, 145, .09);
+        padding: 0 0 18px;
+        transition: box-shadow .2s;
+        border: 1.5px solid #e3fcfc;
+    }
+    .iqrtech-grid-card:hover {
+        box-shadow: 0 8px 32px rgba(0, 124, 145, .13);
+        border-color: #00b9c9;
+    }
+    .iqrtech-grid-card img {
+        width: 100%;
+        height: 180px;
+        object-fit: cover;
+        border-radius: 14px 14px 0 0;
+    }
+    .iqrtech-grid-card .info {
+        padding: 14px 16px;
+    }
+    .iqrtech-grid-card h4 {
+        margin: 0 0 8px;
+        font-size: 1.1rem;
+        font-weight: 800;
+        color: #007c91;
+    }
+    .iqrtech-grid-card .meta {
+        color: #007c91;
+        font-size: 0.98em;
+        margin-bottom: 4px;
+    }
+    .iqrtech-grid-card .address {
+        color: #666;
+        font-size: 0.97em;
+        margin-bottom: 4px;
+    }
+    .iqrtech-grid-card .features {
+        color: #666;
+        font-size: 0.97em;
+        margin-bottom: 4px;
+    }
+    .iqrtech-grid-card .price {
+        color: #00b9c9;
+        font-weight: 700;
+        font-size: 1.1em;
+        margin-bottom: 4px;
+    }
+    .iqrtech-grid-card .view-btn {
+        display: inline-block;
+        margin-top: 8px;
+        background: #007c91;
+        color: #fff;
+        padding: 8px 18px;
+        border-radius: 8px;
+        text-decoration: none;
+        font-weight: 700;
+        font-size: 1em;
+        transition: background .2s;
+    }
+    .iqrtech-grid-card .view-btn:hover { background: #00b9c9; }
+    @media (max-width: 700px) {
+        .iqrtech-grid { gap: 12px; }
+    }
+    </style>
+    <div class="iqrtech-grid">
+        <?php
+        if ($query->have_posts()) {
+            foreach ($query->posts as $property) {
+                $type = get_post_meta($property->ID, 'es_field_type', true);
+                $category = get_post_meta($property->ID, 'es_field_category', true);
+                $bedrooms = get_post_meta($property->ID, 'es_field_bedrooms', true);
+                $bathrooms = get_post_meta($property->ID, 'es_field_bathrooms', true);
+                $price = (float) get_post_meta($property->ID, 'es_field_price', true);
+                $area = (float) get_post_meta($property->ID, 'es_field_area_sqft', true);
+                $ppsqft = (float) get_post_meta($property->ID, 'es_field_ppsqft', true);
+                if ($ppsqft <= 0 && $area > 0 && $price > 0)
+                    $ppsqft = round($price / $area, 2);
+                ?>
+                <div class="iqrtech-grid-card">
+                    <?php if (has_post_thumbnail($property)): ?>
+                        <?php echo get_the_post_thumbnail($property, 'medium_large'); ?>
+                    <?php else: ?>
+                        <img src="https://via.placeholder.com/400x180?text=No+Image" alt="">
+                    <?php endif; ?>
+                    <div class="info">
+                        <h4><?php echo esc_html(get_the_title($property)); ?></h4>
+                        <div class="price">
+                            ₹<?php echo number_format_i18n($price); ?><?php echo ($category === 'Rent') ? ' / month' : ''; ?>
+                        </div>
+                        <div class="meta">
+                            <?php echo esc_html($type); ?><?php echo $category ? ' | ' . esc_html($category) : ''; ?>
+                        </div>
+                        <div class="address">
+                            <i class="fa fa-map-marker-alt"></i>
+                            <?php echo esc_html(wp_trim_words(get_post_meta($property->ID, 'es_field_address', true), 6)); ?>
+                        </div>
+                        <div class="features">
+                            <?php if (in_array(strtolower($type), ['residential', 'apartment', 'villa'], true)): ?>
+                                <i class="fa fa-bed"></i> <?php echo esc_html($bedrooms); ?> Bed,
+                                <i class="fa fa-bath"></i> <?php echo esc_html($bathrooms); ?> Bath ·
+                            <?php endif; ?>
+                            <i class="fa fa-ruler-combined"></i> <?php echo esc_html(number_format_i18n($area)); ?> sq ft ·
+                            <i class="fa fa-rupee-sign"></i> <?php echo esc_html(number_format_i18n($ppsqft)); ?>/sq ft
+                        </div>
+                        <a href="<?php echo esc_url(add_query_arg('property_id', $property->ID, site_url('/property-details'))); ?>"
+                            class="view-btn">View Details</a>
+                    </div>
+                </div>
+                <?php
+            }
+        } else {
+            echo '<p style="color:#666;font-style:italic;text-align:center;padding:20px;">No properties found.</p>';
+        }
+        ?>
+    </div>
+    <?php
+    return ob_get_clean();
+});
+add_action('wp_ajax_iqgreps_property_suggest', 'iqgreps_property_suggest');
+add_action('wp_ajax_nopriv_iqgreps_property_suggest', 'iqgreps_property_suggest');
+function iqgreps_property_suggest() {
+    $term = isset($_GET['term']) ? sanitize_text_field($_GET['term']) : '';
+    $category = isset($_GET['category']) ? sanitize_text_field($_GET['category']) : '';
+    $type = isset($_GET['type']) ? sanitize_text_field($_GET['type']) : '';
+    $args = [
+        'post_type' => 'es_property',
+        'posts_per_page' => 8,
+        's' => $term,
+        'post_status' => 'publish',
+        'fields' => 'ids',
+        'meta_query' => [],
+    ];
+    if ($category) $args['meta_query'][] = [
+        'key' => 'es_field_category',
+        'value' => $category,
+        'compare' => 'LIKE'
+    ];
+    if ($type) $args['meta_query'][] = [
+        'key' => 'es_field_type',
+        'value' => $type,
+        'compare' => '='
+    ];
+    $posts = get_posts($args);
+    $results = [];
+    foreach ($posts as $pid) {
+        $results[] = [
+            'id' => $pid,
+            'label' => get_the_title($pid) . ' - ' . get_post_meta($pid, 'es_field_address', true),
+            'url' => add_query_arg('property_id', $pid, site_url('/property-details/'))
+        ];
+    }
+    wp_send_json($results);
+}
+
+add_shortcode('iqgreps_plot_grid', function ($atts) {
+    $atts = shortcode_atts([
+        'count' => 12,
+        'category' => '', // 'Buy' or 'Sell' or leave blank for both
+    ], $atts);
+
+    $meta_query = [
+        ['key' => 'es_field_type', 'value' => 'Plot', 'compare' => '='],
+    ];
+    if ($atts['category']) {
+        $meta_query[] = [
+            'key' => 'es_field_category',
+            'value' => $atts['category'],
+            'compare' => 'LIKE'
+        ];
+    }
+
+    $args = [
+        'post_type' => 'es_property',
+        'posts_per_page' => (int) $atts['count'],
+        'post_status' => 'publish',
+        'orderby' => 'date',
+        'order' => 'DESC',
+        'meta_query' => $meta_query,
+    ];
+    $query = new WP_Query($args);
+
+    ob_start();
+    ?>
+    <style>
+    .iqrtech-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+        gap: 28px;
+        width: 100%;
+        margin: 32px auto;
+        max-width: 1200px;
+        padding: 0 12px;
+    }
+    .iqrtech-grid-card {
+        background: #fff;
+        border-radius: 14px;
+        box-shadow: 0 2px 8px rgba(0, 124, 145, .09);
+        padding: 0 0 18px;
+        transition: box-shadow .2s;
+        border: 1.5px solid #e3fcfc;
+        display: flex;
+        flex-direction: column;
+        min-height: 100%;
+    }
+    .iqrtech-grid-card:hover {
+        box-shadow: 0 8px 32px rgba(0, 124, 145, .13);
+        border-color: #00b9c9;
+    }
+    .iqrtech-grid-card img {
+        width: 100%;
+        height: 180px;
+        object-fit: cover;
+        border-radius: 14px 14px 0 0;
+        background: #e3fcfc;
+    }
+    .iqrtech-grid-card .info {
+        padding: 14px 16px;
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        justify-content: flex-end;
+    }
+    .iqrtech-grid-card h4 {
+        margin: 0 0 8px;
+        font-size: 1.1rem;
+        font-weight: 800;
+        color: #007c91;
+    }
+    .iqrtech-grid-card .meta {
+        color: #007c91;
+        font-size: 0.98em;
+        margin-bottom: 4px;
+    }
+    .iqrtech-grid-card .address {
+        color: #666;
+        font-size: 0.97em;
+        margin-bottom: 4px;
+    }
+    .iqrtech-grid-card .features {
+        color: #666;
+        font-size: 0.97em;
+        margin-bottom: 4px;
+    }
+    .iqrtech-grid-card .price {
+        color: #00b9c9;
+        font-weight: 700;
+        font-size: 1.1em;
+        margin-bottom: 4px;
+    }
+    .iqrtech-grid-card .view-btn {
+        display: inline-block;
+        margin-top: 8px;
+        background: #007c91;
+        color: #fff;
+        padding: 8px 18px;
+        border-radius: 8px;
+        text-decoration: none;
+        font-weight: 700;
+        font-size: 1em;
+        transition: background .2s;
+    }
+    .iqrtech-grid-card .view-btn:hover { background: #00b9c9; }
+    @media (max-width: 900px) {
+        .iqrtech-grid { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }
+    }
+    @media (max-width: 600px) {
+        .iqrtech-grid { grid-template-columns: 1fr; gap: 10px; }
+        .iqrtech-grid-card img { height: 140px; }
+    }
+    </style>
+    <div class="iqrtech-grid">
+        <?php
+        if ($query->have_posts()) {
+            foreach ($query->posts as $property) {
+                $category = get_post_meta($property->ID, 'es_field_category', true);
+                $price = (float) get_post_meta($property->ID, 'es_field_price', true);
+                $area = (float) get_post_meta($property->ID, 'es_field_area_sqft', true);
+                $ppsqft = (float) get_post_meta($property->ID, 'es_field_ppsqft', true);
+                if ($ppsqft <= 0 && $area > 0 && $price > 0)
+                    $ppsqft = round($price / $area, 2);
+                ?>
+                <div class="iqrtech-grid-card">
+                    <?php if (has_post_thumbnail($property)): ?>
+                        <?php echo get_the_post_thumbnail($property, 'medium_large'); ?>
+                    <?php else: ?>
+                        <img src="https://via.placeholder.com/400x180?text=No+Image" alt="">
+                    <?php endif; ?>
+                    <div class="info">
+                        <h4><?php echo esc_html(get_the_title($property)); ?></h4>
+                        <div class="price">
+                            ₹<?php echo number_format_i18n($price); ?><?php echo ($category === 'Rent') ? ' / month' : ''; ?>
+                        </div>
+                        <div class="meta">
+                            Plot<?php echo $category ? ' | ' . esc_html($category) : ''; ?>
+                        </div>
+                        <div class="address">
+                            <i class="fa fa-map-marker-alt"></i>
+                            <?php echo esc_html(wp_trim_words(get_post_meta($property->ID, 'es_field_address', true), 6)); ?>
+                        </div>
+                        <div class="features">
+                            <i class="fa fa-ruler-combined"></i> <?php echo esc_html(number_format_i18n($area)); ?> sq ft
+                            <?php if ($ppsqft > 0): ?>
+                                · <i class="fa fa-rupee-sign"></i> <?php echo esc_html(number_format_i18n($ppsqft)); ?>/sq ft
+                            <?php endif; ?>
+                        </div>
+                        <a href="<?php echo esc_url(add_query_arg('property_id', $property->ID, site_url('/property-details'))); ?>"
+                            class="view-btn">View Details</a>
+                    </div>
+                </div>
+                <?php
+            }
+        } else {
+            echo '<p style="color:#666;font-style:italic;text-align:center;padding:20px;">No plots found.</p>';
+        }
+        ?>
+    </div>
+    <?php
+    return ob_get_clean();
+});
+
+
+add_shortcode('property_slider', function ($atts) {
+    $atts = shortcode_atts(['count' => 8], $atts);
+    $args = [
+        'post_type' => 'es_property',
+        'posts_per_page' => (int) $atts['count'],
+        'post_status' => 'publish',
+        'orderby' => 'date',
+        'order' => 'DESC',
+    ];
+    $query = new WP_Query($args);
+    if (!$query->have_posts())
+        return '<p>No properties found.</p>';
+
+    ob_start(); ?>
+    <style>
+    .greps-slider-wrap {
+        width: 100vw;
+        max-width: 100vw;
+        margin: 0;
+        padding: 0;
+        background: #f7fafd;
+        overflow-x: hidden;
+    }
+    .greps-slider {
+        display: flex;
+        gap: 32px;
+        overflow-x: auto;
+        scroll-snap-type: x mandatory;
+        padding: 32px 0 32px 32px;
+        -webkit-overflow-scrolling: touch;
+    }
+    .greps-slide {
+        min-width: 380px;
+        max-width: 420px;
+        background: #fff;
+        border-radius: 18px;
+        box-shadow: 0 4px 24px rgba(10,37,64,0.10);
+        overflow: hidden;
+        position: relative;
+        scroll-snap-align: start;
+        transition: box-shadow .2s;
+        display: flex;
+        flex-direction: column;
+    }
+    .greps-slide:hover { box-shadow: 0 8px 32px rgba(33,150,243,0.13);}
+    .greps-slide-img {
+        width: 100%;
+        height: 220px;
+        object-fit: cover;
+        background: #e3f2fd;
+        display: block;
+    }
+    .greps-slide-info {
+        padding: 18px 18px 16px 18px;
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        justify-content: flex-end;
+    }
+    .greps-slide-title {
+        font-size: 1.2rem;
+        font-weight: 800;
+        color: #2196f3;
+        margin-bottom: 6px;
+        line-height: 1.2;
+    }
+    .greps-slide-meta {
+        color: #666;
+        font-size: 1rem;
+        margin-bottom: 8px;
+    }
+    .greps-slide-features {
+        color: #2196f3;
+        font-size: 0.98rem;
+        margin-bottom: 8px;
+    }
+    .greps-slide-price {
+        position: absolute;
+        top: 16px;
+        right: 16px;
+        background: #2196f3;
+        color: #fff;
+        font-weight: 700;
+        font-size: 1.1rem;
+        padding: 8px 16px;
+        border-radius: 12px;
+        box-shadow: 0 2px 8px rgba(33,150,243,0.13);
+        z-index: 2;
+    }
+    .greps-slide-link {
+        display: inline-block;
+        margin-top: 10px;
+        background: #2196f3;
+        color: #fff;
+        padding: 10px 22px;
+        border-radius: 8px;
+        text-decoration: none;
+        font-weight: 700;
+        font-size: 1rem;
+        transition: background .2s;
+    }
+    .greps-slide-link:hover { background: #1769aa; }
+    @media (max-width: 900px) {
+        .greps-slider { gap: 16px; padding: 18px 0 18px 8px;}
+        .greps-slide { min-width: 90vw; max-width: 98vw;}
+        .greps-slide-img { height: 160px;}
+    }
+    </style>
+    <div class="greps-slider-wrap">
+        <div class="greps-slider" id="greps-slider">
+            <?php foreach ($query->posts as $property):
+                $type = get_post_meta($property->ID, 'es_field_type', true);
+                $category = get_post_meta($property->ID, 'es_field_category', true);
+                $bedrooms = get_post_meta($property->ID, 'es_field_bedrooms', true);
+                $bathrooms = get_post_meta($property->ID, 'es_field_bathrooms', true);
+                $price = (float) get_post_meta($property->ID, 'es_field_price', true);
+                $area = (float) get_post_meta($property->ID, 'es_field_area_sqft', true);
+                $ppsqft = (float) get_post_meta($property->ID, 'es_field_ppsqft', true);
+                if ($ppsqft <= 0 && $area > 0 && $price > 0)
+                    $ppsqft = round($price / $area, 2);
+                $img = has_post_thumbnail($property) ? get_the_post_thumbnail_url($property, 'large') : 'https://via.placeholder.com/400x220?text=No+Image';
+                $view_url = add_query_arg('property_id', $property->ID, site_url('/property-details'));
+                ?>
+                <div class="greps-slide">
+                    <span class="greps-slide-price">
+                        ₹<?php echo number_format_i18n($price); ?><?php echo ($category === 'Rent') ? ' / month' : ''; ?>
+                    </span>
+                    <img class="greps-slide-img" src="<?php echo esc_url($img); ?>" alt="">
+                    <div class="greps-slide-info">
+                        <div class="greps-slide-title"><?php echo esc_html(get_the_title($property)); ?></div>
+                        <div class="greps-slide-meta">
+                            <?php echo esc_html($type); ?><?php echo $category ? ' | ' . esc_html($category) : ''; ?>
+                        </div>
+                        <div class="greps-slide-features">
+                            <?php if (in_array(strtolower($type), ['residential', 'apartment', 'villa'], true)): ?>
+                                <?php echo esc_html($bedrooms); ?> Bed, <?php echo esc_html($bathrooms); ?> Bath ·
+                            <?php endif; ?>
+                            <?php echo esc_html(number_format_i18n($area)); ?> sq ft ·
+                            ₹<?php echo esc_html(number_format_i18n($ppsqft)); ?>/sq ft
+                        </div>
+                        <a class="greps-slide-link" href="<?php echo esc_url($view_url); ?>">View Details</a>
+                    </div>
+                </div>
+            <?php endforeach; ?>
+        </div>
+    </div>
+    <script>
+  
+    document.getElementById('greps-slider').addEventListener('wheel', function(e){
+        if (e.deltaY !== 0) {
+            e.preventDefault();
+            this.scrollLeft += e.deltaY;
+        }
+    });
+    </script>
+    <?php
+    return ob_get_clean();
+});
+
+add_shortcode('property_grid_advanced', function ($atts) {
+    $atts = shortcode_atts(['count' => 12], $atts);
+
+ 
+    $category = isset($_GET['category']) ? sanitize_text_field($_GET['category']) : '';
+    $type = isset($_GET['type']) ? sanitize_text_field($_GET['type']) : '';
+    $min_price = isset($_GET['min_price']) ? (float) $_GET['min_price'] : '';
+    $max_price = isset($_GET['max_price']) ? (float) $_GET['max_price'] : '';
+    $min_area = isset($_GET['min_area']) ? (float) $_GET['min_area'] : '';
+    $max_area = isset($_GET['max_area']) ? (float) $_GET['max_area'] : '';
+    $bedrooms = isset($_GET['bedrooms']) ? (int) $_GET['bedrooms'] : '';
+    $bathrooms = isset($_GET['bathrooms']) ? (int) $_GET['bathrooms'] : '';
+    $keyword = isset($_GET['keyword']) ? sanitize_text_field($_GET['keyword']) : '';
+
+ 
+    $meta_query = ['relation' => 'AND'];
+    if ($category) $meta_query[] = [
+        'key' => 'es_field_category',
+        'value' => $category,
+        'compare' => 'LIKE'
+    ];
+    if ($type) $meta_query[] = ['key' => 'es_field_type', 'value' => $type, 'compare' => '='];
+    if ($min_price !== '') $meta_query[] = ['key' => 'es_field_price', 'value' => $min_price, 'type' => 'NUMERIC', 'compare' => '>='];
+    if ($max_price !== '') $meta_query[] = ['key' => 'es_field_price', 'value' => $max_price, 'type' => 'NUMERIC', 'compare' => '<='];
+    if ($min_area !== '') $meta_query[] = ['key' => 'es_field_area_sqft', 'value' => $min_area, 'type' => 'NUMERIC', 'compare' => '>='];
+    if ($max_area !== '') $meta_query[] = ['key' => 'es_field_area_sqft', 'value' => $max_area, 'type' => 'NUMERIC', 'compare' => '<='];
+    if ($bedrooms !== '') $meta_query[] = ['key' => 'es_field_bedrooms', 'value' => $bedrooms, 'type' => 'NUMERIC', 'compare' => '>='];
+    if ($bathrooms !== '') $meta_query[] = ['key' => 'es_field_bathrooms', 'value' => $bathrooms, 'type' => 'NUMERIC', 'compare' => '>='];
+
+    $args = [
+        'post_type' => 'es_property',
+        'posts_per_page' => (int) $atts['count'],
+        'post_status' => 'publish',
+        'orderby' => 'date',
+        'order' => 'DESC',
+        's' => $keyword,
+        'meta_query' => $meta_query,
+    ];
+    $query = new WP_Query($args);
+
+    $categories = ['Rent', 'Sell', 'Buy'];
+    $types = ['Residential', 'Commercial', 'Apartment', 'Villa', 'Plot'];
+
+    ob_start();
+    ?>
+    <style>
+    .iqr-adv-grid-wrap {
+        display: flex;
+        gap: 32px;
+        width: 100vw;
+        max-width: 100vw;
+        margin: 0;
+        padding: 0;
+        background: #f7fafd;
+        min-height: 100vh;
+    }
+    .iqr-adv-sidebar {
+        width: 320px;
+        background: #fff;
+        border-radius: 16px;
+        box-shadow: 0 2px 12px rgba(0,0,0,0.04);
+        padding: 32px 18px;
+        margin: 32px 0 32px 32px;
+        min-width: 220px;
+        max-width: 95vw;
+        flex-shrink: 0;
+        height: fit-content;
+    }
+    .iqr-adv-sidebar h3 {
+        color: #00b9c9;
+        font-size: 1.2rem;
+        font-weight: 800;
+        margin-bottom: 18px;
+    }
+    .iqr-adv-sidebar label {
+        font-weight: 600;
+        color: #007c91;
+        margin-bottom: 4px;
+        display: block;
+    }
+    .iqr-adv-sidebar input,
+    .iqr-adv-sidebar select {
+        width: 100%;
+        padding: 8px 10px;
+        border: 1.5px solid #bfe6ee;
+        border-radius: 8px;
+        margin-bottom: 12px;
+        font-size: 1rem;
+        background: #f7fafc;
+    }
+    .iqr-adv-sidebar .iqr-btn {
+        width: 100%;
+        margin-top: 10px;
+        background: #00b9c9;
+        color: #fff;
+        font-weight: 700;
+        border: none;
+        padding: 12px 0;
+        border-radius: 8px;
+        cursor: pointer;
+        font-size: 1.1rem;
+        transition: .2s;
+    }
+    .iqr-adv-main {
+        flex: 1;
+        padding: 32px 32px 32px 0;
+        min-width: 0;
+    }
+    .iqrtech-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+        gap: 22px;
+        width: 100%;
+    }
+    @media (max-width: 1100px) {
+        .iqr-adv-grid-wrap { flex-direction: column; gap: 0; }
+        .iqr-adv-sidebar { width: 100%; margin: 24px 0 0 0; border-radius: 0; }
+        .iqr-adv-main { padding: 24px 0 0 0; }
+    }
+    @media (max-width: 700px) {
+        .iqr-adv-sidebar, .iqr-adv-main { padding: 10px 2px; }
+        .iqrtech-grid { gap: 12px; }
+    }
+    </style>
+    <div class="iqr-adv-grid-wrap">
+        <aside class="iqr-adv-sidebar">
+            <h3>Advanced Filter</h3>
+            <form method="get" autocomplete="off">
+                <label>Category</label>
+                <select name="category">
+                    <option value="">All</option>
+                    <?php foreach ($categories as $cat): ?>
+                        <option value="<?php echo esc_attr($cat); ?>" <?php selected($category, $cat); ?>><?php echo esc_html($cat); ?></option>
+                    <?php endforeach; ?>
+                </select>
+                <label>Type</label>
+                <select name="type">
+                    <option value="">All</option>
+                    <?php foreach ($types as $t): ?>
+                        <option value="<?php echo esc_attr($t); ?>" <?php selected($type, $t); ?>><?php echo esc_html($t); ?></option>
+                    <?php endforeach; ?>
+                </select>
+                <label>Min Price</label>
+                <input type="number" name="min_price" value="<?php echo esc_attr($min_price); ?>" min="0" step="1">
+                <label>Max Price</label>
+                <input type="number" name="max_price" value="<?php echo esc_attr($max_price); ?>" min="0" step="1">
+                <label>Min Area (sq ft)</label>
+                <input type="number" name="min_area" value="<?php echo esc_attr($min_area); ?>" min="0" step="1">
+                <label>Max Area (sq ft)</label>
+                <input type="number" name="max_area" value="<?php echo esc_attr($max_area); ?>" min="0" step="1">
+                <label>Bedrooms (min)</label>
+                <input type="number" name="bedrooms" value="<?php echo esc_attr($bedrooms); ?>" min="0" step="1">
+                <label>Bathrooms (min)</label>
+                <input type="number" name="bathrooms" value="<?php echo esc_attr($bathrooms); ?>" min="0" step="1">
+                <label>Keyword</label>
+                <input type="text" name="keyword" value="<?php echo esc_attr($keyword); ?>">
+                <button type="submit" class="iqr-btn">Apply Filter</button>
+            </form>
+        </aside>
+        <main class="iqr-adv-main">
+            <?php
+            if ($query->have_posts()) {
+                echo '<div class="iqrtech-grid">';
+                foreach ($query->posts as $property) {
+                    $type = get_post_meta($property->ID, 'es_field_type', true);
+                    $category = get_post_meta($property->ID, 'es_field_category', true);
+                    $bedrooms = get_post_meta($property->ID, 'es_field_bedrooms', true);
+                    $bathrooms = get_post_meta($property->ID, 'es_field_bathrooms', true);
+                    $price = (float) get_post_meta($property->ID, 'es_field_price', true);
+                    $area = (float) get_post_meta($property->ID, 'es_field_area_sqft', true);
+                    $ppsqft = (float) get_post_meta($property->ID, 'es_field_ppsqft', true);
+                    if ($ppsqft <= 0 && $area > 0 && $price > 0)
+                        $ppsqft = round($price / $area, 2); ?>
+                    <div class="iqrtech-grid-card">
+                        <?php if (has_post_thumbnail($property)): ?>
+                            <?php echo get_the_post_thumbnail($property, 'medium_large'); ?>
+                        <?php else: ?>
+                            <img src="https://via.placeholder.com/400x160?text=No+Image" alt="">
+                        <?php endif; ?>
+                        <div class="info">
+                            <h4><?php echo esc_html(get_the_title($property)); ?></h4>
+                            <div style="color:#007c91;font-weight:700;">
+                                ₹<?php echo number_format_i18n($price); ?><?php echo ($category === 'Rent') ? ' / month' : ''; ?>
+                            </div>
+                            <div style="color:#007c91;font-size:0.95em;">
+                                <?php echo esc_html($type); ?><?php echo $category ? ' | ' . esc_html($category) : ''; ?>
+                            </div>
+                            <div style="color:#666;">
+                                <?php echo esc_html(wp_trim_words(get_post_meta($property->ID, 'es_field_address', true), 6)); ?>
+                            </div>
+                            <div style="color:#666;font-size:0.95em;">
+                                <?php if (in_array(strtolower($type), ['residential', 'apartment', 'villa'], true)): ?>
+                                    <?php echo esc_html($bedrooms); ?> Bed, <?php echo esc_html($bathrooms); ?> Bath ·
+                                <?php endif; ?>
+                                <?php echo esc_html(number_format_i18n($area)); ?> sq ft ·
+                                ₹<?php echo esc_html(number_format_i18n($ppsqft)); ?>/sq ft
+                            </div>
+                            <a href="<?php echo esc_url(add_query_arg('property_id', $property->ID, site_url('/property-details'))); ?>"
+                                style="display:inline-block;margin-top:8px;background:#007c91;color:#fff;padding:6px 16px;border-radius:6px;text-decoration:none;">View</a>
+                        </div>
+                    </div>
+                    <?php
+                }
+                echo '</div>';
+            } else {
+                echo '<p style="color:#666;font-style:italic;text-align:center;padding:20px;">No properties found.</p>';
+            }
+            ?>
+        </main>
+    </div>
+    <?php
+    return ob_get_clean();
+});
+
+add_shortcode('property_details', function () {
+    if (empty($_GET['property_id']))
+        return '<p style="color:#fff;">Property not found.</p>';
+    $pid = (int) $_GET['property_id'];
+    $post = get_post($pid);
+    if (!$post || $post->post_type !== 'es_property')
+        return '<p style="color:#fff;">Property not found.</p>';
+
+  
+    $price = (float) get_post_meta($pid, 'es_field_price', true);
+    $address = get_post_meta($pid, 'es_field_address', true);
+    $type = get_post_meta($pid, 'es_field_type', true);
+    $category = get_post_meta($pid, 'es_field_category', true);
+    $bedrooms = get_post_meta($pid, 'es_field_bedrooms', true);
+    $bathrooms = get_post_meta($pid, 'es_field_bathrooms', true);
+    $area = (float) get_post_meta($pid, 'es_field_area_sqft', true);
+    $ppsqft = (float) get_post_meta($pid, 'es_field_ppsqft', true);
+    $amenities = get_post_meta($pid, 'es_field_amenities', true);
+    $specs = get_post_meta($pid, 'es_field_specifications', true);
+    $floor = get_post_meta($pid, 'es_field_floor', true);
+    $facing = get_post_meta($pid, 'es_field_facing', true);
+    $maintenance = get_post_meta($pid, 'es_field_maintenance', true);
+    $possession = get_post_meta($pid, 'es_field_possession', true);
+    $desc = $post->post_content;
+    $author = get_the_author_meta('display_name', $post->post_author);
+    $author_phone = get_user_meta($post->post_author, 'mobile', true);
+
+   
+    $gallery = [];
+    if (has_post_thumbnail($post->ID)) {
+        $gallery[] = get_the_post_thumbnail_url($post->ID, 'large');
+    }
+    $attachments = get_attached_media('image', $post->ID);
+    if (!empty($attachments) && is_array($attachments)) {
+        foreach ($attachments as $att) {
+            $url = wp_get_attachment_image_url($att->ID, 'large');
+            if ($url && !in_array($url, $gallery))
+                $gallery[] = $url;
+        }
+    }
+    if (empty($gallery))
+        $gallery[] = 'https://images.unsplash.com/photo-1560184897-6b5f8fca35c5?q=80&w=1600&auto=format&fit=crop&ixlib=rb-4.0.3';
+
+    $form_success = '';
+    $form_error = '';
+    if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['greps_contact_nonce']) && wp_verify_nonce($_POST['greps_contact_nonce'], 'greps_contact_' . $pid)) {
+        $name = isset($_POST['greps_name']) ? sanitize_text_field($_POST['greps_name']) : '';
+        $email = isset($_POST['greps_email']) ? sanitize_email($_POST['greps_email']) : '';
+        $message = isset($_POST['greps_message']) ? sanitize_textarea_field($_POST['greps_message']) : '';
+        $action = isset($_POST['greps_action']) ? sanitize_text_field($_POST['greps_action']) : 'Contact';
+
+        if (!$name || !$email || !$message) {
+            $form_error = '<div style="color:#e4002b;font-weight:600;margin-bottom:10px;">Please fill all required fields.</div>';
+        } elseif (!is_email($email)) {
+            $form_error = '<div style="color:#e4002b;font-weight:600;margin-bottom:10px;">Invalid email address.</div>';
+        } else {
+            $subject = "[$action] - " . get_the_title($pid);
+            $body = "<h2>$action Request</h2>
+                <p><b>Name:</b> " . esc_html($name) . "</p>
+                <p><b>Email:</b> " . esc_html($email) . "</p>
+                <p><b>Message:</b><br>" . nl2br(esc_html($message)) . "</p>
+                <hr>
+                <p><b>Property:</b> <a href='" . esc_url(get_permalink($pid)) . "'>" . esc_html(get_the_title($pid)) . "</a></p>
+            ";
+            $admin_email = get_option('admin_email');
+            iqrtech_send_html_mail($admin_email, $subject, $body);
+            $form_success = '<div style="color:#00b9c9;font-weight:600;margin-bottom:10px;">Your message has been sent to the admin. Thank you!</div>';
+        }
+    }
+
+    ob_start();
+    ?>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" />
+    <style>
+    .property-details-wrap { width: 100vw; max-width: 100vw; margin: 0; padding: 0; background: #111; color: #fff; font-family: 'Inter', Arial, sans-serif; }
+    .property-details-container { max-width: 1200px; margin: 0 auto; padding: 32px 16px; display: flex; gap: 32px; flex-wrap: wrap; }
+    .property-details-main { flex: 2; min-width: 340px; }
+    .property-details-sidebar { flex: 1; min-width: 280px; background: #181818; border-radius: 16px; box-shadow: 0 2px 12px rgba(0,0,0,0.14); padding: 24px 18px; margin-top: 24px; height: fit-content; color: #fff; }
+    .property-gallery { display: flex; gap: 10px; margin-bottom: 18px; overflow-x: auto; }
+    .property-gallery img { border-radius: 12px; width: 220px; height: 160px; object-fit: cover; background: #222; }
+    .property-title { font-size: 2rem; font-weight: 800; margin-bottom: 8px; color: #00b9c9; }
+    .property-meta { color: #bbb; font-size: 1.1rem; margin-bottom: 12px; }
+    .property-price { font-size: 2rem; color: #00b9c9; font-weight: 700; margin-bottom: 18px; }
+    .property-features { display: flex; gap: 18px; flex-wrap: wrap; margin-bottom: 18px; }
+    .property-feature { background: #222; padding: 8px 14px; border-radius: 8px; font-size: 1rem; color: #00b9c9; display: flex; align-items: center; gap: 7px; }
+    .property-section { background: #181818; border-radius: 16px; padding: 24px 18px; margin-bottom: 24px; box-shadow: 0 2px 12px rgba(0,0,0,0.14); color: #fff; }
+    .property-section h3 { color: #00b9c9; margin-top: 0; font-size: 1.2rem; margin-bottom: 10px; }
+    .property-amenities-list, .property-specs-list { display: flex; flex-wrap: wrap; gap: 12px; margin: 0; padding: 0; list-style: none; }
+    .property-amenities-list li, .property-specs-list li { background: #222; color: #00b9c9; border-radius: 8px; padding: 6px 14px; font-size: 1rem; }
+    .property-details-list { display: flex; flex-wrap: wrap; gap: 18px; }
+    .property-details-list .detail { background: #222; color: #00b9c9; border-radius: 8px; padding: 8px 14px; font-size: 1rem; }
+    .property-agent-card { background: #222; border-radius: 12px; padding: 18px 12px; margin-bottom: 18px; display: flex; align-items: center; gap: 14px; color: #fff; }
+    .property-agent-card .avatar { width: 54px; height: 54px; border-radius: 50%; background: #00b9c9; color: #fff; font-size: 1.5rem; display: flex; align-items: center; justify-content: center; font-weight: 700; }
+    .property-agent-card .info { flex: 1; }
+    .property-agent-card .info .name { font-weight: 700; color: #00b9c9; font-size: 1.1rem; }
+    .property-agent-card .info .contact { margin-top: 6px; }
+    .property-details-sidebar strong { color: #00b9c9; }
+    @media (max-width: 900px) { .property-details-container { flex-direction: column; gap: 0; } .property-details-sidebar { margin-top: 0; } }
+    
+    #greps-contact-modal { display:none;position:fixed;top:0;left:0;width:100vw;height:100vh;z-index:9999;background:rgba(0,0,0,0.7);align-items:center;justify-content:center; }
+    #greps-contact-modal .modal-inner { background:#181818; color:#fff; max-width:400px;width:90vw;padding:24px 18px;border-radius:12px;position:relative; }
+    #greps-contact-modal .close-btn { position:absolute;top:8px;right:12px;background:none;border:none;font-size:1.5em;color:#888;cursor:pointer; }
+    #greps-contact-modal input, #greps-contact-modal textarea { background:#222; color:#fff; border:1px solid #333; }
+    #greps-contact-modal button[type=submit] { background:#00b9c9; color:#fff; border:none; border-radius:8px; font-weight:700; font-size:1rem; padding:12px 0; margin-top:10px; width:100%; cursor:pointer; }
+    #greps-contact-modal button[type=submit]:hover { background:#2196f3; }
+   
+    .greps-contact-btn { background:#00b9c9;color:#fff;padding:14px 32px;border:none;border-radius:8px;font-weight:700;font-size:1.1rem;cursor:pointer;transition:background .2s; }
+    .greps-contact-btn.secondary { background:#2196f3; }
+    .greps-contact-btn:hover { background:#2196f3; }
+    .greps-contact-btn.secondary:hover { background:#00b9c9; }
+    </style>
+    <div class="property-details-wrap">
+        <div class="property-details-container">
+            <div class="property-details-main">
+                <div class="property-gallery">
+                    <?php foreach ($gallery as $img): ?>
+                        <img src="<?php echo esc_url($img); ?>" alt="Property image">
+                    <?php endforeach; ?>
+                </div>
+                <div class="property-title"><?php echo esc_html($post->post_title); ?></div>
+                <div class="property-meta">
+                    <?php echo esc_html($address); ?> | <?php echo esc_html($type); ?> | <?php echo esc_html($category); ?>
+                </div>
+                <div class="property-price">
+                    ₹<?php echo number_format_i18n($price); ?><?php echo ($category === 'Rent') ? ' / month' : ''; ?>
+                </div>
+                <div class="property-features">
+                    <?php if (in_array(strtolower($type), ['residential', 'apartment', 'villa'])): ?>
+                        <div class="property-feature"><i class="fa fa-bed"></i> <?php echo esc_html($bedrooms); ?> Beds</div>
+                        <div class="property-feature"><i class="fa fa-bath"></i> <?php echo esc_html($bathrooms); ?> Baths</div>
+                    <?php endif; ?>
+                    <div class="property-feature"><i class="fa fa-ruler-combined"></i> <?php echo esc_html($area); ?> sqft</div>
+                    <div class="property-feature"><i class="fa fa-rupee-sign"></i> <?php echo esc_html($ppsqft); ?>/sqft</div>
+                </div>
+                <div class="property-section">
+                    <h3>Description</h3>
+                    <div><?php echo wpautop($desc); ?></div>
+                </div>
+                <div class="property-section">
+                    <h3>Amenities</h3>
+                    <ul class="property-amenities-list">
+                        <?php if (!empty($amenities) && is_array($amenities)): foreach ($amenities as $am): ?>
+                            <li><?php echo esc_html($am); ?></li>
+                        <?php endforeach; else: ?>
+                            <li>No amenities listed.</li>
+                        <?php endif; ?>
+                    </ul>
+                </div>
+                <div class="property-section">
+                    <h3>Property Details</h3>
+                    <div class="property-details-list">
+                        <?php if ($floor): ?><div class="detail"><b>Floor:</b> <?php echo esc_html($floor); ?></div><?php endif; ?>
+                        <?php if ($facing): ?><div class="detail"><b>Facing:</b> <?php echo esc_html($facing); ?></div><?php endif; ?>
+                        <?php if ($maintenance): ?><div class="detail"><b>Maintenance:</b> <?php echo esc_html($maintenance); ?></div><?php endif; ?>
+                        <?php if ($possession): ?><div class="detail"><b>Possession:</b> <?php echo esc_html($possession); ?></div><?php endif; ?>
+                    </div>
+                </div>
+                <div class="property-section">
+                    <h3>Specifications</h3>
+                    <ul class="property-specs-list">
+                        <?php if (!empty($specs) && is_array($specs)): foreach ($specs as $s): ?>
+                            <li><?php echo esc_html($s); ?></li>
+                        <?php endforeach; else: ?>
+                            <li>No specifications listed.</li>
+                        <?php endif; ?>
+                    </ul>
+                </div>
+                <div class="property-section">
+                    <h3>Location</h3>
+                    <iframe width="100%" height="220" frameborder="0" style="border:0"
+                        src="https://www.google.com/maps?q=<?php echo urlencode($address); ?>&output=embed"
+                        allowfullscreen></iframe>
+                </div>
+                <div style="margin:32px 0 0 0;display:flex;gap:16px;">
+                    <button type="button" class="greps-contact-btn" data-action="Contact">Contact Greps</button>
+                    <button type="button" class="greps-contact-btn secondary" data-action="Schedule Visit">Schedule Visit</button>
+                </div>
+            </div>
+            <aside class="property-details-sidebar">
+                <div class="property-agent-card">
+                    <div class="avatar"><?php echo esc_html(strtoupper(substr($author, 0, 2))); ?></div>
+                    <div class="info">
+                        <div class="name"><?php echo esc_html($author); ?></div>
+                        <div class="contact">
+                            <?php if ($author_phone): ?>
+                                <a href="tel:<?php echo esc_attr($author_phone); ?>" class="btn"
+                                    style="text-decoration:none;display:inline-block;color:#00b9c9;">Call</a>
+                            <?php endif; ?>
+                        </div>
+                    </div>
+                </div>
+                <div>
+                    <strong>Price:</strong> ₹<?php echo number_format_i18n($price); ?><?php echo ($category === 'Rent') ? ' / month' : ''; ?><br>
+                    <strong>Area:</strong> <?php echo esc_html($area); ?> sqft<br>
+                    <strong>Type:</strong> <?php echo esc_html($type); ?><br>
+                    <strong>Category:</strong> <?php echo esc_html($category); ?><br>
+                </div>
+            </aside>
+        </div>
+       
+        <div id="greps-contact-modal">
+            <div class="modal-inner">
+                <button class="close-btn" onclick="document.getElementById('greps-contact-modal').style.display='none'">&times;</button>
+                <h3 id="greps-modal-title" style="color:#00b9c9;margin-top:0"></h3>
+                <?php echo $form_success ? $form_success : $form_error; ?>
+                <form method="post" autocomplete="off">
+                    <input type="hidden" name="greps_action" id="greps_action" value="Contact">
+                    <input type="text" name="greps_name" placeholder="Your name" required style="width:100%;margin-bottom:10px;padding:8px;">
+                    <input type="email" name="greps_email" placeholder="Your email" required style="width:100%;margin-bottom:10px;padding:8px;">
+                    <textarea name="greps_message" placeholder="Message" required style="width:100%;margin-bottom:10px;padding:8px;"></textarea>
+                    <?php wp_nonce_field('greps_contact_' . $pid, 'greps_contact_nonce'); ?>
+                    <button type="submit">Send</button>
+                </form>
+            </div>
+        </div>
+        <script>
+        function openGrepsContact(action) {
+            document.getElementById('greps-contact-modal').style.display = 'flex';
+            document.getElementById('greps_action').value = action;
+            document.getElementById('greps-modal-title').innerText = (action === 'Schedule Visit') ? 'Schedule a Visit' : 'Contact Greps';
+        }
+        document.querySelectorAll('.greps-contact-btn').forEach(function(btn){
+            btn.addEventListener('click', function(e){
+                e.preventDefault();
+                openGrepsContact(btn.dataset.action);
+            });
+        });
+       
+        document.getElementById('greps-contact-modal').addEventListener('click', function(e){
+            if(e.target === this) this.style.display = 'none';
+        });
+        </script>
+    </div>
+    <?php
+    return ob_get_clean();
+});
+add_shortcode('seller_submit_form', function () {
+    return do_shortcode('[agent_submit_form]');
+});
